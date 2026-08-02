@@ -180,6 +180,18 @@ VOICE_HELP = {
               "0 = clean, higher = breathier. A number from 0 to 1.",
     "tilt_hz": "Softens the harsh, buzzy edge of the sound to make it smoother and "
                "warmer. Lower numbers = mellower; 0 turns it off.",
+    "open_quotient": "The 'voice quality' of the singer's tone -- how the vocal cords "
+                     "vibrate. Low (~0.4) = a pressed, bright, edgy voice; high (~0.85) = "
+                     "a soft, breathy, mellow voice. A number from about 0.3 to 0.9.",
+    "consonant_chance": "How often a note starts with a soft consonant (like m/n/l/d), so "
+                        "it sounds like a sung syllable ('la', 'na') instead of a held "
+                        "organ note. 0 = pure vowels; higher = more word-like. 0 to 1.",
+    "artic_time": "How long the mouth takes to open from that consonant into the vowel "
+                  "(also the vowel's onset glide when there's no consonant). In seconds -- "
+                  "small = crisp, larger = softer/slurred.",
+    "glide_chance": "How often a held note drifts from one vowel toward another (a "
+                    "diphthong, like 'ee'->'oh'), giving the note gentle movement like a "
+                    "real singer. 0 = steady vowels; higher = more drift. 0 to 1.",
     "tom_level": "How loud the descending tom drumroll (the fill) sits in the mix. "
                  "Toms share a frequency range with the drone/harmony pads and get "
                  "buried easily -- turn this up to make the roll cut through. 1 = the "
@@ -200,7 +212,8 @@ VOICE_FIELD_GROUPS = [
     ("Voice character", ["vibrato_hz", "vibrato_semitones", "vibrato_delay",
                          "vibrato_ramp", "tremolo", "scoop_semitones",
                          "scoop_time", "jitter_cents", "shimmer", "breath",
-                         "tilt_hz"]),
+                         "tilt_hz", "open_quotient"]),
+    ("Articulation", ["consonant_chance", "artic_time", "glide_chance"]),
     ("Percussion", ["beat_steps", "swing", "variation", "ghost_chance",
                     "humanize_ms", "humanize_vel", "fill_chance", "click",
                     "kick_hz", "kick_hz_end", "kick_pitch_tau", "kick_decay",
@@ -213,9 +226,9 @@ VOICE_FIELD_GROUPS = [
 # from the role (see _on_role_changed), keeping the generator (dispatches on
 # role) and synth (dispatches on percussion) consistent.
 ROLE_FIELD_VISIBILITY = {
-    "melody":  {"Core", "Notes", "Envelope", "Arrangement", "Voice character"},
-    "harmony": {"Core", "Notes", "Envelope", "Arrangement", "Voice character"},
-    "drone":   {"Core", "Drone", "Envelope", "Arrangement", "Voice character"},
+    "melody":  {"Core", "Notes", "Envelope", "Arrangement", "Voice character", "Articulation"},
+    "harmony": {"Core", "Notes", "Envelope", "Arrangement", "Voice character", "Articulation"},
+    "drone":   {"Core", "Drone", "Envelope", "Arrangement", "Voice character", "Articulation"},
     "beat":    {"Core", "Envelope", "Arrangement", "Percussion"},
 }
 # Field-level overrides where only a subset of a group's fields apply to a role.

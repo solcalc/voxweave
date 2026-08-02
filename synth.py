@@ -1,18 +1,30 @@
 """DSP / synthesis -- numpy only. No scipy, no librosa.
 
-The signal chain per note is:
-    sawtooth oscillator -> 3 parallel bandpass biquads (formant) -> ADSR -> buffer
+The signal chain per SUNG note is:
+    glottal-pulse oscillator -> (tilt) -> (breath) -> formant cascade -> ADSR -> buf
 
-The biquad coefficient math is written out by hand (RBJ audio-EQ cookbook) so it
-ports almost line-for-line to fixed-point C on the ESP32. Everything works at a
-fixed sample rate and avoids anything that needs arbitrary-precision floats.
+The source is a Rosenberg glottal-pulse derivative -- a physical model of the puff
+of air the vocal folds release each cycle -- so it has the right spectral shape
+natively and an `open_quotient` "voice quality" knob (pressed <-> breathy). The
+formant stage is a *cascade* (series) of all-pole resonators, the physically
+correct vocal-tract model, whose center frequencies move over the note to
+articulate a soft consonant onset (m/n/l/d) and an optional vowel glide -- the
+formant *motion* is what makes it read as singing rather than a filtered organ.
+The percussion voice keeps the older parallel bandpass path (formant_filter),
+which is the right tool for coloring noise into mouth-made drum hits.
+
+The biquad coefficient math is written out by hand (RBJ audio-EQ cookbook /
+Klatt resonator) so it ports almost line-for-line to fixed-point C on the ESP32.
+Everything works at a fixed sample rate and avoids anything that needs
+arbitrary-precision floats.
 """
 
 import math
 
 import numpy as np
 
-from config import PERC_FORMANTS, PERC_MIDI, VOWEL_FORMANTS, SessionConstitution, VoiceConfig
+from config import (CONSONANTS, DIPHTHONG_PARTNER, PERC_FORMANTS, PERC_MIDI,
+                    VOWEL_FORMANTS, SessionConstitution, VoiceConfig)
 from scales import midi_to_hz
 
 # The two recursive filters below (one-pole and biquad) are the whole render
@@ -53,6 +65,26 @@ def _biquad_kernel(x, b0, b1, b2, a1, a2):
     return y
 
 
+@njit(cache=True)
+def _reson_tv_kernel(x, b0, a1, a2):
+    """Time-varying all-pole (two-pole) resonator: y = b0*x - a1*y1 - a2*y2.
+
+    Same feedback recurrence as _biquad_kernel but with *per-sample* coefficient
+    arrays, so a formant's center frequency can glide over the note (consonant ->
+    vowel articulation, diphthong drift). No feed-forward zeros -> a pure resonator,
+    which is what a vocal-tract cavity is. On the MCU this is the same multiply-add
+    loop, just reading the coefficient from a small ramp table each sample.
+    """
+    y = np.empty_like(x)
+    y1 = y2 = 0.0
+    for n in range(x.shape[0]):
+        yn = b0[n] * x[n] - a1[n] * y1 - a2[n] * y2
+        y[n] = yn
+        y2 = y1
+        y1 = yn
+    return y
+
+
 # ---------------------------------------------------------------------------
 # Oscillator
 # ---------------------------------------------------------------------------
@@ -78,6 +110,41 @@ def sawtooth_fm(freq_inst: np.ndarray, sr: int) -> np.ndarray:
     inc = freq_inst / sr
     phase = np.cumsum(inc) % 1.0
     return 2.0 * phase - 1.0
+
+
+def glottal_fm(freq_inst: np.ndarray, sr: int, open_quotient: float = 0.6) -> np.ndarray:
+    """Rosenberg glottal-pulse *derivative* source, one pulse per cycle.
+
+    Replaces the raw sawtooth as the excitation. A real voice is driven by the
+    puff of air the vocal folds release each cycle -- a smooth open phase then a
+    fast snap shut. We generate the *derivative* of that flow (the true excitation,
+    once lip radiation is folded in): a gentle positive hump during opening and a
+    sharp negative spike at closure. That spike is what excites the formants and
+    gives a voiced buzz; the smooth shape means far less aliasing than a hard
+    sawtooth ramp, and it has the right ~-6..-12 dB/oct rolloff without needing the
+    tilt band-aid.
+
+    `open_quotient` (Oq) is the fraction of each cycle the glottis is open -- the
+    "voice quality" knob. Small Oq -> narrow, edgy, pressed (bright, more high
+    harmonics); large Oq -> wide, soft, breathy (mellow). Phase is the same
+    per-sample accumulator as sawtooth_fm, so vibrato/scoop/jitter carry through.
+    """
+    inc = freq_inst / sr
+    phase = np.cumsum(inc) % 1.0            # 0..1 within each glottal cycle
+    oq = min(max(open_quotient, 0.3), 0.9)
+    tp = oq * 0.66                          # end of the opening (rising) phase
+    te = oq                                 # closure instant (end of open phase)
+    tn = te - tp                            # closing duration (the fast snap)
+
+    d = np.zeros_like(phase)
+    opening = phase < tp
+    closing = (phase >= tp) & (phase < te)
+    # derivative of 0.5*(1-cos(pi*p/tp)) on the opening ramp
+    d[opening] = (math.pi / tp) * 0.5 * np.sin(math.pi * phase[opening] / tp)
+    # derivative of cos(pi*(p-tp)/(2*tn)) on the closing snap (peaks negative at te)
+    d[closing] = -(math.pi / (2.0 * tn)) * np.sin(math.pi * (phase[closing] - tp) / (2.0 * tn))
+    # normalize by the closure-spike magnitude so level stays stable across Oq
+    return d / (math.pi / (2.0 * tn))
 
 
 def one_pole_lp(x: np.ndarray, cutoff: float, sr: int) -> np.ndarray:
@@ -126,18 +193,103 @@ class Biquad:
         return _biquad_kernel(x, self.b0, self.b1, self.b2, self.a1, self.a2)
 
 
-def formant_filter(x: np.ndarray, vowel, sr: int) -> np.ndarray:
-    """Three parallel bandpass biquads at F1/F2/F3, gain-weighted and summed.
+def formant_filter(x: np.ndarray, formants, sr: int) -> np.ndarray:
+    """Parallel bandpass biquads, gain-weighted and summed (percussion path).
 
-    `vowel` is either a name in VOWEL_FORMANTS or an explicit list of
-    (freq, Q, gain) formants (used by the percussion voice's mouth colors).
+    `formants` is an explicit list of (freq, Q, gain) -- the percussion voice's
+    "mouth colors" (PERC_FORMANTS), which color *noise* into drum hits. Parallel
+    bandpass is the right tool there; the sung voices use the formant *cascade*
+    below instead.
     """
-    formants = VOWEL_FORMANTS[vowel] if isinstance(vowel, str) else vowel
     out = np.zeros_like(x)
     for freq, q, gain in formants:
         bq = Biquad(freq, q, sr)
         out += gain * bq.process(x)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Formant cascade + articulation -- the sung-voice vocal-tract model.
+# A series of all-pole resonators (Klatt style, unity DC gain) whose center
+# frequencies MOVE over the note to articulate a soft consonant onset and an
+# optional vowel glide. The motion is the main thing that makes it read as sung.
+# ---------------------------------------------------------------------------
+# Cascaded resonators ring loud at F1; this trims the stage back into headroom.
+# Tuned by ear on the testbed -- mix()/master_vol handle final level.
+_CASCADE_GAIN = 0.16
+
+
+def _formant_freqs(spec):
+    """(freqs, bws) float arrays from a VOWEL_FORMANTS entry of (freq, bw) pairs."""
+    freqs = np.array([f for f, _ in spec], dtype=np.float64)
+    bws = np.array([b for _, b in spec], dtype=np.float64)
+    return freqs, bws
+
+
+def _articulation(n: int, sr: int, cfg: VoiceConfig, rng):
+    """Per-formant center-freq trajectories + an onset amplitude envelope.
+
+    Keyframes across the note: [consonant onset] -> sustain vowel (reached at
+    `artic_time`) -> diphthong target (reached at note end). Each formant center
+    is interpolated straight through those keyframes, so the cascade's resonances
+    sweep like a mouth opening from a consonant into a vowel and drifting on. The
+    consonant also starts quieter (a closed mouth), which the returned amplitude
+    envelope opens up. All choices are drawn from the seeded per-note `rng`, so
+    renders stay reproducible without touching the generator.
+    """
+    a_freqs, bws = _formant_freqs(VOWEL_FORMANTS[cfg.vowel])
+
+    # diphthong: does this note drift toward a second vowel by its end?
+    if cfg.glide_chance > 0.0 and rng.random() < cfg.glide_chance:
+        vb = cfg.glide_vowel or DIPHTHONG_PARTNER.get(cfg.vowel, cfg.vowel)
+        b_freqs, _ = _formant_freqs(VOWEL_FORMANTS.get(vb, VOWEL_FORMANTS[cfg.vowel]))
+    else:
+        b_freqs = a_freqs
+
+    # consonant onset: a brief starting mouth-shape the formants open out of
+    onset_freqs = a_freqs
+    onset_gain = 1.0
+    if cfg.consonant_chance > 0.0 and cfg.consonants and rng.random() < cfg.consonant_chance:
+        cons = cfg.consonants[int(rng.integers(len(cfg.consonants)))]
+        spec = CONSONANTS.get(cons)
+        if spec is not None:
+            onset_freqs = np.array(spec[0], dtype=np.float64)
+            onset_gain = spec[1]
+
+    t = np.arange(n, dtype=np.float64) / sr
+    dur = max(float(t[-1]), 1e-6)
+    at = min(cfg.artic_time, dur)
+    r1 = np.clip(t / max(at, 1e-6), 0.0, 1.0)              # onset -> vowel_a
+    r2 = np.clip((t - at) / max(dur - at, 1e-6), 0.0, 1.0)  # vowel_a -> vowel_b
+
+    freq_tracks = []
+    for i in range(len(a_freqs)):
+        seg = onset_freqs[i] + (a_freqs[i] - onset_freqs[i]) * r1
+        freq_tracks.append(seg + (b_freqs[i] - a_freqs[i]) * r2)
+
+    artic_amp = onset_gain + (1.0 - onset_gain) * r1
+    return freq_tracks, bws, artic_amp
+
+
+def formant_cascade(x: np.ndarray, freq_tracks, bws, sr: int) -> np.ndarray:
+    """Cascade of time-varying all-pole resonators -> the vocal-tract response.
+
+    One Klatt resonator per formant (y = A*x + B*y1 + C*y2, unity gain at DC),
+    run in series. The center frequency is a per-sample track (from _articulation);
+    the bandwidth is constant per formant. Coefficients derive by hand so the loop
+    ports straight to C.
+    """
+    out = x
+    for freqs, bw in zip(freq_tracks, bws):
+        r = math.exp(-math.pi * bw / sr)          # pole radius (scalar per formant)
+        c = r * r                                 # a2 = r^2  (C = -r^2)
+        theta = (2.0 * math.pi / sr) * freqs      # per-sample pole angle
+        b_coef = 2.0 * r * np.cos(theta)          # Klatt B
+        a1 = -b_coef
+        a2 = np.full_like(b_coef, c)
+        b0 = 1.0 - b_coef + c                      # A = 1 - B - C
+        out = _reson_tv_kernel(out, b0, a1, a2)
+    return _CASCADE_GAIN * out
 
 
 # ---------------------------------------------------------------------------
@@ -326,18 +478,21 @@ def render_events(events, const: SessionConstitution, cfg: VoiceConfig) -> np.nd
         freq = midi_to_hz(ev.midi)
         env = adsr_envelope(n, sr, cfg.attack, cfg.decay)
 
-        # pitch modulation -> instantaneous frequency -> FM sawtooth source
+        # pitch modulation -> instantaneous frequency -> glottal-pulse source
         semis, tremolo = _pitch_and_amp_mod(n, sr, cfg, rng)
         freq_inst = freq * np.exp2(semis / 12.0)
-        source = sawtooth_fm(freq_inst, sr)
-        # glottal spectral tilt: tame the buzz before formant shaping
+        source = glottal_fm(freq_inst, sr, cfg.open_quotient)
+        # gentle brightness trim (the glottal source already rolls off correctly,
+        # so this is a tone tweak, not the anti-buzz band-aid it was for the saw)
         if cfg.tilt_hz > 0.0:
             source = one_pole_lp(source, cfg.tilt_hz, sr)
-        # aspiration: vowel-colored breath noise, loudest at the onset
+        # aspiration: breath noise added to the source, so the cascade colors it too
         if cfg.breath > 0.0:
             source = source + cfg.breath * rng.standard_normal(n)
 
-        shaped = formant_filter(source, cfg.vowel, sr)
+        # articulate: moving formants (soft consonant onset + optional vowel glide)
+        freq_tracks, bws, artic_amp = _articulation(n, sr, cfg, rng)
+        shaped = formant_cascade(source, freq_tracks, bws, sr) * artic_amp
         # per-note amplitude shimmer + coupled tremolo, scaled by the note's
         # velocity so the arrangement's energy contour is audible as swells
         shimmer = 1.0 + cfg.shimmer * rng.standard_normal()

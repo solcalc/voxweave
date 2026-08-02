@@ -9,37 +9,77 @@ from dataclasses import dataclass, field
 
 # ---------------------------------------------------------------------------
 # Vowel formant table.
-# Each vowel maps to three formants (F1, F2, F3), each a (freq_hz, Q, gain).
-# These are the parallel bandpass centers that shape a sawtooth into a "voice".
-# Same flat shape as a C table:  static const Formant OO[3] = {{...},{...},{...}};
+# Each vowel maps to FIVE formants (F1..F5), each a (freq_hz, bandwidth_hz).
+# These feed a *cascade* (series) of all-pole resonators in synth.formant_cascade
+# -- the physically correct vocal-tract model, which produces a smooth vowel
+# spectral envelope rather than the phase-cancelling nulls of a parallel bandpass
+# sum. Bandwidth (not Q) is the natural formant control: real formants are wide
+# (F1 ~60-90 Hz, higher formants wider), which reads as a throat, not a whistle.
+# F4/F5 (~3.4-4.5 kHz, shared across vowels) add the top-octave "air" a real voice
+# has. In a cascade the source's -6..-12 dB/oct tilt makes F1 dominate naturally,
+# so no per-formant gain column is needed. Same flat shape as a C table:
+#   static const Formant EE[5] = {{270,60},{2290,100},...};
 # ---------------------------------------------------------------------------
 VOWEL_FORMANTS = {
-    # freq (Hz),   Q,    gain
+    # freq (Hz),  bandwidth (Hz)
     "ee": [
-        (270.0, 6.0, 1.00),
-        (2290.0, 10.0, 0.50),
-        (3010.0, 12.0, 0.30),
+        (270.0, 60.0),    # F1: low -> "close" front vowel
+        (2290.0, 100.0),  # F2: high -> the "ee" brightness
+        (3010.0, 140.0),  # F3
+        (3500.0, 180.0),  # F4: air
+        (4500.0, 240.0),  # F5: air
     ],
     "oh": [
-        (570.0, 6.0, 1.00),
-        (840.0, 8.0, 0.55),
-        (2410.0, 12.0, 0.20),
+        (570.0, 80.0),
+        (840.0, 90.0),
+        (2410.0, 130.0),
+        (3300.0, 180.0),
+        (4500.0, 240.0),
     ],
     "oo": [
-        (300.0, 6.0, 1.00),
-        (870.0, 8.0, 0.40),
-        (2240.0, 12.0, 0.15),
+        (300.0, 70.0),
+        (870.0, 90.0),
+        (2240.0, 130.0),
+        (3300.0, 180.0),
+        (4500.0, 240.0),
     ],
     # Male "ee" (as in "me") for the opera warm-up voice. Same vowel as "ee" but
     # voiced by a longer (male) vocal tract, so the formants sit lower and chestier
-    # than the bright default "ee". The boosted F3 near ~2.9 kHz is the opera
-    # "singer's formant" -- the ringing resonance that lets a trained voice project.
+    # than the bright default "ee". The F3 near ~2.9 kHz sits in the opera
+    # "singer's formant" band -- the ringing resonance that lets a trained voice
+    # project; its narrow bandwidth keeps that ring focused.
     "ee_m": [
-        (270.0, 7.0, 1.00),   # F1: low, focused
-        (1990.0, 9.0, 0.45),  # F2: lower than female "ee" -> reads as male
-        (2900.0, 12.0, 0.50), # F3: singer's-formant ring, gain-boosted for projection
+        (270.0, 60.0),    # F1: low, focused
+        (1990.0, 90.0),   # F2: lower than female "ee" -> reads as male
+        (2900.0, 120.0),  # F3: singer's-formant ring, narrow -> focused
+        (3400.0, 170.0),  # F4
+        (4500.0, 240.0),  # F5
     ],
 }
+
+
+# ---------------------------------------------------------------------------
+# Consonant onset table -- the "articulation" that makes a note read as a sung
+# *syllable* instead of a held organ tone. Each consonant is a brief starting
+# vocal-tract shape the formants glide *out of* into the vowel (over cfg.artic_time),
+# plus an onset gain (how closed/quiet the mouth is during the consonant: a nasal
+# hum is quiet, a lateral "l" more open). Frequencies are the same five F1..F5
+# slots as the vowels so the glide is a straight per-formant interpolation.
+# m/n = nasal hums, l = lateral, d = a quick voiced onset. Ports as another
+# static const table.
+# ---------------------------------------------------------------------------
+CONSONANTS = {
+    #        [F1,    F2,     F3,     F4,     F5   ],  onset_gain
+    "m": ([280.0, 900.0, 2200.0, 3400.0, 4500.0], 0.30),   # lips closed hum
+    "n": ([280.0, 1500.0, 2600.0, 3400.0, 4500.0], 0.32),  # tongue-tip hum
+    "l": ([360.0, 1300.0, 2700.0, 3400.0, 4500.0], 0.55),  # lateral, more open
+    "d": ([300.0, 1800.0, 2700.0, 3400.0, 4500.0], 0.40),  # quick voiced onset
+}
+
+# Default diphthong partner a vowel drifts toward when a note glides (e.g. "ee"
+# eases toward "oh", giving the "ee-oh" movement a real singer has). Used only
+# when a voice enables glide_chance and leaves glide_vowel blank.
+DIPHTHONG_PARTNER = {"ee": "oh", "oh": "oo", "oo": "oh", "ee_m": "oh"}
 
 
 # ---------------------------------------------------------------------------
@@ -196,8 +236,31 @@ class VoiceConfig:
     shimmer: float = 0.06
     # Aspiration/breath: vowel-colored noise mixed into the source (0..1).
     breath: float = 0.06
-    # Glottal spectral tilt: one-pole lowpass cutoff (Hz) to tame sawtooth buzz.
-    tilt_hz: float = 2800.0
+    # Glottal spectral tilt: one-pole lowpass cutoff (Hz). With the glottal-pulse
+    # source this is a gentle brightness trim (the source already rolls off
+    # correctly), not the anti-buzz band-aid it was for the raw sawtooth. 0 = off.
+    tilt_hz: float = 3600.0
+    # Glottal source "voice quality": the open quotient of the glottal pulse --
+    # the fraction of each cycle the glottis is open. Low (~0.4) = a pressed, edgy,
+    # bright tone; high (~0.85) = a soft, breathy, mellow tone. This is the shape
+    # of the vocal-fold pulse itself, the biggest lever on vocal *character*.
+    open_quotient: float = 0.6
+
+    # --- articulation: consonant onsets + vowel glides (makes it sound *sung*) ---
+    # Probability a note begins with a soft consonant onset (m/n/l/d) that the
+    # formants open out of into the vowel -- the single strongest "it's singing"
+    # cue. 0 = pure sustained vowels (organ-like); higher = more syllabic.
+    consonant_chance: float = 0.45
+    # Pool of consonant onsets to pick from (keys of config.CONSONANTS).
+    consonants: tuple = ("m", "n", "l", "d")
+    # Seconds for the mouth to open from the consonant/onset into the vowel (also
+    # the vowel-attack transition time when there's no consonant).
+    artic_time: float = 0.06
+    # Probability the vowel drifts toward a second vowel across the note (a
+    # diphthong, e.g. "ee"->"oh"). Adds slow formant motion within a held note.
+    glide_chance: float = 0.25
+    # Target vowel for that drift; "" = use config.DIPHTHONG_PARTNER[vowel].
+    glide_vowel: str = ""
 
     # --- percussion / beatbox voice (only used when percussion=True) ---
     # When set, this voice ignores pitch/vowel/vibrato entirely and is rendered
@@ -243,6 +306,9 @@ def default_voices() -> dict:
             name="melody", role="melody", vowel="ee", octave=1, density=0.55,
             walk_steps=(-2, -1, 1, 2), attack=0.06, decay=1.8, note_frac=0.8,
             vibrato_hz=5.7, vibrato_semitones=0.4, scoop_semitones=0.5,
+            # a present, articulate lead: fairly pressed tone with frequent soft
+            # consonant onsets ("la"/"na"/"dee") and occasional diphthong drift
+            open_quotient=0.5, consonant_chance=0.55, artic_time=0.05, glide_chance=0.35,
             # lead line: loosely chord-locked (room to roam), lively subdivisions,
             # develops the longest motifs, and answers on odd phrases
             chord_lock=0.5, subdivide=0.4, motif_len=4, motif_bars=2,
@@ -252,6 +318,8 @@ def default_voices() -> dict:
             name="harmony", role="harmony", vowel="oh", octave=0, density=0.35, start_degree=2,
             attack=0.08, decay=2.5, note_frac=0.9,
             vibrato_hz=5.2, vibrato_semitones=0.3,
+            # inner voice: rounder/softer tone, gentler articulation than the lead
+            open_quotient=0.62, consonant_chance=0.3, glide_chance=0.2,
             # inner voice: tightly chord-locked, calmer rhythm, answers on even
             # phrases so it fills the melody's rests (call-and-response)
             chord_lock=0.75, subdivide=0.1, motif_len=3, motif_bars=2,
@@ -264,6 +332,9 @@ def default_voices() -> dict:
             # a drone breathes slowly: gentle, slow vibrato, no scoop, more air
             vibrato_hz=4.6, vibrato_semitones=0.18, vibrato_delay=0.8,
             vibrato_ramp=1.5, scoop_semitones=0.0, tremolo=0.08, breath=0.09,
+            # sustained pad: pure legato held vowels (no consonants), soft/breathy
+            # tone, and only a slow vowel drift for gentle movement
+            open_quotient=0.78, consonant_chance=0.0, glide_chance=0.15, artic_time=0.2,
             # foundation: tracks the chord root directly, never subdivides or
             # rests, and always sounds (answer_parity=-1)
             chord_lock=1.0, subdivide=0.0, energy_response=0.25, answer_parity=-1,
@@ -282,8 +353,11 @@ def default_voices() -> dict:
             tremolo=0.15,
             # expressive portamento swoop up into each pitch
             scoop_semitones=0.6, scoop_time=0.10,
-            # mostly full-voiced with a touch of air; warm/chesty tone (lower tilt)
-            breath=0.05, shimmer=0.05, jitter_cents=10.0, tilt_hz=2600.0,
+            # mostly full-voiced with a touch of air; warm/chesty tone (lower tilt).
+            # pressed glottal tone for operatic "ring"; soft "m"/"n" onsets ("meee")
+            breath=0.05, shimmer=0.05, jitter_cents=10.0, tilt_hz=3200.0,
+            open_quotient=0.45, consonant_chance=0.3, consonants=("m", "n"),
+            artic_time=0.08, glide_chance=0.2,
             # deliberate: fairly chord-locked, calm rhythm, some motif repetition,
             # and always sounds (a soloist practicing, not trading phrases)
             chord_lock=0.7, subdivide=0.15, motif_len=4, motif_bars=2,

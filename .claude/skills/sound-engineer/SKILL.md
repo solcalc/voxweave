@@ -18,10 +18,23 @@ things that shape sound — nothing is hardcoded in the synth. The per-note sign
 chain (`synth.py :: render_events`) is:
 
 ```
-sawtooth osc  →  pitch mod (vibrato/scoop/jitter)  →  spectral tilt lowpass
-   →  + breath noise  →  3 parallel formant bandpass filters (the "vowel")
+glottal-pulse osc (open_quotient)  →  pitch mod (vibrato/scoop/jitter)
+   →  (gentle) tilt lowpass  →  + breath noise
+   →  formant CASCADE (5 resonators, moving = the "vowel" + articulation)
    →  ADSR envelope  →  × velocity × shimmer × tremolo  →  buffer
 ```
+
+Two things to know about this chain (they changed in the "sound more vocal" work):
+- **Source is a glottal pulse, not a raw sawtooth.** It models the puff of air the
+  vocal folds release each cycle. `open_quotient` is its "voice quality" knob:
+  low ≈ pressed/edgy/bright, high ≈ soft/breathy/mellow. `tilt_hz` is now just a
+  gentle brightness trim, not the anti-buzz band-aid it used to be.
+- **Formants are a cascade (series) of 5 resonators whose center frequencies MOVE
+  over each note** — a soft consonant onset (m/n/l/d) opening into the vowel, plus
+  an optional vowel glide (diphthong). That *motion* is what makes it read as
+  singing rather than a held organ tone. The table (`VOWEL_FORMANTS`) is now
+  `(freq, bandwidth)` per formant, F1..F5; wider bandwidth = throatier/softer peak,
+  narrower = more focused/ringing. Consonant onset shapes live in `CONSONANTS`.
 
 The **percussion / beat** voice (`percussion=True`) takes a totally different path
 (`render_percussion`): short noise/tone bursts colored by "mouth" formants
@@ -51,14 +64,27 @@ brightness and took out some of the buzz," not "I raised tilt_hz to 3800."
 ## Word → parameter glossary
 
 Timbre / tone color:
-- **brighter / more present / glassy** → raise `tilt_hz` (less lowpass), raise the
-  upper formant gains in `VOWEL_FORMANTS`. **darker / warmer / muffled** → lower `tilt_hz`.
-- **buzzy / reedy / robotic / harsh** → lower `tilt_hz`; the raw saw is too raw.
-- **more vocal / more like a word** → it's the `vowel` (`ee`/`oh`/`oo` in
-  `VOWEL_FORMANTS`). "ee" = bright/tight, "oh" = open/round, "oo" = dark/hollow.
-  A new named vowel = a new 3-formant entry (see below).
-- **nasal / pinched** → raise Q on formants (narrower peaks); **fuller / rounder** → lower Q.
-- **hollow / thin** → lower F1 gain / raise upper formants.
+- **brighter / more present / glassy** → lower `open_quotient` (more pressed) and/or
+  raise `tilt_hz`. **darker / warmer / muffled** → raise `open_quotient` and/or lower `tilt_hz`.
+- **pressed / edgy / tense** vs **soft / mellow / gentle** → `open_quotient` (low↔high).
+  This is the biggest lever on vocal *character* — reach for it first.
+- **buzzy / reedy / robotic / harsh** → raise `open_quotient` a touch and/or lower `tilt_hz`.
+- **more vocal / more like a word** → it's a mix of the `vowel` and *articulation*
+  (below). Vowels (`ee`/`oh`/`oo` in `VOWEL_FORMANTS`): "ee" = bright/tight,
+  "oh" = open/round, "oo" = dark/hollow. A new named vowel = a new 5-formant entry
+  (see below).
+- **throatier / less whistly / more natural** → widen the formant `bandwidth`s;
+  **more focused / ringing / pinched** → narrow them (esp. F2/F3).
+- **more air / less covered on top** → raise F4/F5 freqs or narrow their bandwidths.
+
+Articulation (the strongest "it's actually singing" lever — formant *motion*):
+- **more sung / word-like / syllabic / less organ-like** → raise `consonant_chance`
+  (soft m/n/l/d onsets). **pure / wordless / held vowels** → set `consonant_chance=0`.
+- **which consonants** → `consonants` tuple (subset of `CONSONANTS`: m,n,l,d).
+  m/n = hummed/nasal onset, l = "la", d = a quick voiced tap.
+- **crisper / slurrier onset** → `artic_time` (how fast the mouth opens into the vowel).
+- **notes drift / bloom between vowels (diphthong)** → raise `glide_chance`; target
+  vowel is `glide_vowel` (blank = a sensible partner, e.g. ee→oh). **steady vowel** → 0.
 
 Breath & texture:
 - **breathier / airier / whispery** → raise `breath`. **cleaner / purer** → lower `breath`.
@@ -93,7 +119,8 @@ Beat / beatbox voice (`percussion=True`):
 - **crisper hats** → `hat_decay`; **splashier open hat** → `openhat_decay`.
 - **more human / less looped** → `humanize_ms`, `humanize_vel`, `variation`, `ghost_chance`.
 - **more/less fills** → `fill_chance`. **swing/shuffle** → `swing`.
-- Per-hit tone color lives in `PERC_FORMANTS` (freq/Q/gain), like vowels.
+- Per-hit tone color lives in `PERC_FORMANTS` (freq/Q/gain) — the beat voice keeps
+  the parallel-bandpass path (`formant_filter`), which is right for coloring noise.
 
 Full authoritative list with defaults and inline docs: read `config.py` (`VoiceConfig`).
 Never guess a field name — grep it.
@@ -141,8 +168,12 @@ Examples of knobs worth inventing when asked:
 - "make it detuned/chorusy/thicker" → a `detune_voices` count + spread → sum 2–3
   slightly detuned saws (watch CPU/ESP32 budget; keep it 2–3).
 - "give it a resonant sweep / wah" → an LFO-driven cutoff on a lowpass biquad.
-- a new **vowel** (e.g. "ah", "eh") → add a 3-formant entry to `VOWEL_FORMANTS`
-  (freq/Q/gain per formant). Look up real formant frequencies for the vowel.
+- a new **vowel** (e.g. "ah", "eh") → add a 5-formant entry to `VOWEL_FORMANTS`
+  (`(freq, bandwidth)` per formant, F1..F5). Look up real formant frequencies for
+  the vowel; F1 BW ≈ 60–90 Hz, higher formants wider. Add a `DIPHTHONG_PARTNER`
+  entry if it should glide.
+- a new **consonant onset** → add an entry to `CONSONANTS` (`[F1..F5]` murmur freqs
+  + an onset gain), then add its name to a voice's `consonants` tuple.
 - a new **drum sound** → add a `_perc_*` renderer, a `PERC_FORMANTS` color, a
   `PERC_MIDI` note, register it in `_PERC_RENDER`/`_PERC_GAIN`.
 
