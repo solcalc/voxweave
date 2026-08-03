@@ -16,8 +16,8 @@ import os
 import generator
 import synth
 import wav_io
-from arrangement import build_arrangement, flat_arrangement
-from config import SessionConstitution, default_voices
+from arrangement import build_arrangement, flat_arrangement, PROGRESSIONS
+from config import SessionConstitution, default_voices, poppy_voices, POPPY_SESSION
 from scales import SCALES, NOTE_CLASS
 
 
@@ -71,6 +71,14 @@ def main():
     p.add_argument("--vowel-drone", default=None)
     p.add_argument("--phrase-bars", type=int, default=4, help="bars per phrase (default: 4)")
     p.add_argument("--chord-bars", type=int, default=2, help="bars per chord (default: 2)")
+    p.add_argument("--progression", default="generative", choices=sorted(PROGRESSIONS),
+                   help="chord progression: 'generative' (Markov walk) or a fixed "
+                        "pop loop like 'axis' (default: generative)")
+    p.add_argument("--energy-floor", type=float, default=0.35,
+                   help="baseline of the 0..1 energy contour (default: 0.35)")
+    p.add_argument("--poppy", action="store_true",
+                   help="apply the upbeat 'poppy' preset (major scale, I-V-vi-IV "
+                        "loop, driving beat, pentatonic melodies); other flags still override")
     p.add_argument("--flat", action="store_true",
                    help="bypass the arrangement (old free-walk sound) for A/B")
     p.add_argument("--print-progression", action="store_true",
@@ -79,10 +87,22 @@ def main():
     p.add_argument("--play", action="store_true", help="also play the render aloud")
     args = p.parse_args()
 
+    # The poppy preset supplies session defaults; any flag the user set explicitly
+    # (i.e. differs from the parser default) still wins over the preset.
+    sess = {"scale": args.scale, "tempo": args.tempo,
+            "progression": args.progression, "energy_floor": args.energy_floor}
+    if args.poppy:
+        parser_defaults = {"scale": "dorian", "tempo": 60,
+                           "progression": "generative", "energy_floor": 0.35}
+        for k, preset_val in POPPY_SESSION.items():
+            if sess[k] == parser_defaults[k]:   # left at default -> take the preset's
+                sess[k] = preset_val
+
     const = SessionConstitution(
-        key=args.key, scale=args.scale, tempo=args.tempo,
+        key=args.key, scale=sess["scale"], tempo=sess["tempo"],
         seed=args.seed, bars=args.bars, sample_rate=args.sample_rate,
         phrase_bars=args.phrase_bars, chord_bars=args.chord_bars,
+        progression=sess["progression"], energy_floor=sess["energy_floor"],
     )
 
     arr = flat_arrangement(const) if args.flat else build_arrangement(const)
@@ -90,8 +110,8 @@ def main():
         _print_progression(const, arr)
         return
 
-    # Build voices from defaults, applying per-voice overrides.
-    voices = default_voices()
+    # Build voices from defaults (or the poppy preset), applying per-voice overrides.
+    voices = poppy_voices() if args.poppy else default_voices()
     overrides = {
         "melody": (args.density_melody, args.vowel_melody),
         "harmony": (args.density_harmony, args.vowel_harmony),

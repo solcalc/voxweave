@@ -31,8 +31,9 @@ import dearpygui.dearpygui as dpg
 import generator
 import synth
 import wav_io
-from arrangement import build_arrangement, flat_arrangement
-from config import SessionConstitution, VoiceConfig, VOWEL_FORMANTS, default_voices
+from arrangement import build_arrangement, flat_arrangement, PROGRESSIONS
+from config import (SessionConstitution, VoiceConfig, VOWEL_FORMANTS,
+                    default_voices, poppy_voices, POPPY_SESSION)
 from generator import GENERATOR_ROLES
 from scales import NOTE_CLASS, SCALES
 
@@ -85,7 +86,13 @@ SESSION_HELP = {
     "key": "The 'home' note the whole piece is built around, like C or G. Higher "
            "letters sound higher. Pick one from the list.",
     "scale": "The family of notes the music draws from -- each choice has its own "
-             "mood. Pick one from the list.",
+             "mood. 'major' sounds happiest. Pick one from the list.",
+    "progression": "The looping pattern of background chords. 'generative' wanders "
+                   "and never repeats (dreamy/moody); the named loops (axis, doowop, "
+                   "one_four_five...) are catchy pop progressions that repeat. Best "
+                   "with the 'major' scale.",
+    "energy_floor": "How energetic the music stays at its calmest. Higher = more "
+                    "driven and upbeat (less quiet breathing). 0 to 1.",
     "tempo": "Speed of the music: higher = faster. A whole number of beats per "
              "minute; this gentle style sounds best slow (about 40-90).",
     "seed": "A number that locks in one exact random result -- the same number "
@@ -476,6 +483,8 @@ def _read_const() -> SessionConstitution:
     return SessionConstitution(
         key=dpg.get_value("session_key"),
         scale=dpg.get_value("session_scale"),
+        progression=dpg.get_value("session_progression"),
+        energy_floor=float(dpg.get_value("session_energy_floor")),
         **kwargs,
     )
 
@@ -777,7 +786,8 @@ def on_export() -> None:
 # --------------------------------------------------------------------------- #
 def _global_tags():
     """Session-level widget tags (everything that isn't a per-voice control)."""
-    tags = ["session_key", "session_scale", "session_seed_random", "session_flat",
+    tags = ["session_key", "session_scale", "session_progression",
+            "session_energy_floor", "session_seed_random", "session_flat",
             "session_live", "session_endless"]
     tags += [f"session_{n}" for n in SESSION_INT_FIELDS]
     return tags
@@ -871,6 +881,8 @@ def _default_settings() -> dict:
     out = {
         "session_key": const.key,
         "session_scale": const.scale,
+        "session_progression": const.progression,
+        "session_energy_floor": const.energy_floor,
         "session_seed_random": True,
         "session_flat": False,
         "session_live": True,
@@ -898,6 +910,47 @@ def on_reset_defaults() -> None:
     state["param_snapshot"] = _param_snapshot()
     draw_piano_roll()
     _status("reset to defaults")
+
+
+def _apply_preset(voices: dict, session: dict, status: str) -> None:
+    """Swap in a preset's voice set + session overrides, then refresh everything.
+
+    Mirrors on_reset_defaults but keeps the untouched session widgets (seed, bars,
+    key, ...) as they are -- only the keys in `session` are overridden."""
+    _close_editors()                     # configs are replaced wholesale below
+    state["voices"], state["voice_order"] = {}, []
+    state["voice_enabled"], state["voice_vol"], state["voice_colors"] = {}, {}, {}
+    state["_next_vid"] = 0
+    for cfg in voices.values():
+        _register_voice(cfg)
+    for tag, val in session.items():
+        if dpg.does_item_exist(tag):
+            dpg.set_value(tag, val)
+    _rebuild_voice_panels()
+    _sync_volumes_from_widgets()
+    state["events"], state["voice_buffers"] = {}, {}
+    with _buf_lock:
+        state["mixed"] = None
+        state["play_sample"] = 0
+    _invalidate_next()
+    state["param_snapshot"] = _param_snapshot()
+    draw_piano_roll()
+    _status(status)
+
+
+def on_apply_poppy() -> None:
+    """Upbeat, child-friendly: major scale, a catchy looping progression, a driving
+    beat, and safe pentatonic melodies."""
+    session = {f"session_{k}": v for k, v in POPPY_SESSION.items()}
+    _apply_preset(poppy_voices(), session, "applied Poppy preset")
+
+
+def on_apply_moody() -> None:
+    """The original ambient sound: wandering 'generative' progression + default voices."""
+    d = SessionConstitution()
+    session = {"session_scale": d.scale, "session_progression": d.progression,
+               "session_energy_floor": d.energy_floor}
+    _apply_preset(default_voices(), session, "applied Moody preset")
 
 
 # --------------------------------------------------------------------------- #
@@ -1295,6 +1348,24 @@ def _build_session_controls() -> None:
         dpg.add_combo(sorted(SCALES), label="scale", default_value=defaults.scale,
                       tag="session_scale", width=140)
         _tip("session_scale", SESSION_HELP["scale"])
+        dpg.add_combo(list(PROGRESSIONS), label="progression",
+                      default_value=defaults.progression,
+                      tag="session_progression", width=140)
+        _tip("session_progression", SESSION_HELP["progression"])
+        dpg.add_input_float(label="energy floor", default_value=defaults.energy_floor,
+                            tag="session_energy_floor", width=140,
+                            min_value=0.0, max_value=1.0, min_clamped=True,
+                            max_clamped=True, step=0.0, format="%.2f")
+        _tip("session_energy_floor", SESSION_HELP["energy_floor"])
+        with dpg.group(horizontal=True):
+            dpg.add_text("preset:")
+            dpg.add_button(label="Poppy", callback=on_apply_poppy)
+            _tip(dpg.last_item(), "Make it upbeat and child-friendly: major scale, a "
+                                  "catchy I-V-vi-IV loop, a driving beat, and safe "
+                                  "pentatonic melodies. Applies to the session + voices.")
+            dpg.add_button(label="Moody", callback=on_apply_moody)
+            _tip(dpg.last_item(), "Back to the ambient/moody sound: the wandering "
+                                  "'generative' progression and the default voices.")
         for name in SESSION_INT_FIELDS:
             if name == "seed":
                 with dpg.group(horizontal=True):

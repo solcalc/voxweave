@@ -156,6 +156,13 @@ class SessionConstitution:
     # --- arrangement (shared harmonic structure all voices read) ---
     phrase_bars: int = 4      # bars per phrase; cadence lands on the last bar
     chord_bars: int = 2       # harmonic rhythm: hold each chord this many bars
+    # Chord progression: "generative" is the weighted Markov walk (endless, never
+    # repeats); any other key of arrangement.PROGRESSIONS is a fixed, looping pop
+    # progression (I-V-vi-IV etc.) -- the repetition is what makes it feel catchy.
+    progression: str = "generative"
+    # Baseline of the 0..1 energy contour. Higher = a steadier, more driven feel
+    # (less breathing down to a hush); the poppy preset raises this.
+    energy_floor: float = 0.35
 
     @property
     def sec_per_beat(self) -> float:
@@ -218,6 +225,12 @@ class VoiceConfig:
     # Call-and-response: the voice thins out on phrases whose parity != this.
     # 0 or 1 to trade phrases with another voice; -1 to always play (drone).
     answer_parity: int = -1
+    # Pentatonic mask (melody/harmony voices): when True the free walk is snapped
+    # to the major scale's pentatonic subset (scales.PENTATONIC_MASK), skipping the
+    # 4th and leading tone so passing tones stay safe and singable. Strong-beat
+    # chord snapping still lands on any triad tone. Only meaningful with a 7-note
+    # scale like "major". No effect on drone/beat roles.
+    pentatonic: bool = False
 
     # --- "voice-likeness" controls (all cheap / fixed-point portable) ---
     # Vibrato: a sine LFO on pitch, eased in after a delay (singers don't start
@@ -373,3 +386,35 @@ def default_voices() -> dict:
             energy_response=0.55, answer_parity=-1,
         ),
     }
+
+
+# ---------------------------------------------------------------------------
+# Presets: named bundles of session + voice settings the GUI can apply in one
+# click, so a whole "mood" is selectable without hand-tweaking every knob.
+# ---------------------------------------------------------------------------
+def poppy_voices() -> dict:
+    """The default dolls retuned for an upbeat, child-friendly pop sound.
+
+    Built on default_voices(): melody + harmony free-walk over the *pentatonic*
+    subset of the major scale (safe, singable), and the beat voice is enabled with
+    a steadier, driving groove (a four-on-the-floor kick lives in generator's kick
+    variants). Timbre/vibrato are left alone -- this preset is about the notes."""
+    voices = {name: default_voices()[name] for name in ("melody", "harmony", "drone", "beat")}
+    voices["melody"].pentatonic = True
+    voices["harmony"].pentatonic = True
+    # a tighter, more locked-in lead for a pop hook (less wandering than ambient)
+    voices["melody"].chord_lock = 0.6
+    # drive the groove a little harder and thicken the offbeat hats
+    voices["beat"].variation = 0.25
+    voices["beat"].fill_chance = 0.12
+    return voices
+
+
+# Session-level overrides for the poppy preset (major triads, a looping pop
+# progression, a lift in tempo, and a raised energy floor for a driven feel).
+POPPY_SESSION = {
+    "scale": "major",
+    "progression": "axis",   # I-V-vi-IV
+    "tempo": 128,
+    "energy_floor": 0.55,
+}

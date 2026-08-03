@@ -11,7 +11,14 @@ SCALES = {
     "major_pentatonic": (0, 2, 4, 7, 9),
     "dorian": (0, 2, 3, 5, 7, 9, 10),
     "lydian": (0, 2, 4, 6, 7, 9, 11),
+    "major": (0, 2, 4, 5, 7, 9, 11),  # Ionian: clean major triads (I IV V vi ...)
 }
+
+# Which degree classes of a 7-note major scale form its pentatonic subset: skip
+# degree 3 (the 4th) and degree 6 (the leading tone), the two "avoid" notes. A
+# melodic voice masked to these frees-walks only over safe, singable pitches while
+# still snapping onto full chord tones on strong beats.
+PENTATONIC_MASK = (0, 1, 2, 4, 5)
 
 # Note name -> pitch class (semitones above C).
 NOTE_CLASS = {
@@ -53,6 +60,21 @@ def snap_to_chord(degree: int, chord_tones, scale_len: int) -> int:
             if cand % scale_len in chord_tones:
                 return cand
     return degree  # chord_tones empty; leave the walk untouched
+
+
+def snap_to_mask(degree: int, allowed_classes, scale_len: int) -> int:
+    """Nudge a scale-degree onto the nearest degree whose class is allowed.
+
+    Same outward search as `snap_to_chord` (0, +1, -1, +2, -2, ...), but the test
+    is membership of `degree % scale_len` in `allowed_classes` (e.g. a pentatonic
+    subset of a major scale). Keeps a free walk on safe pitches while moving the
+    least. Integer-only for the C port.
+    """
+    for step in range(scale_len + 1):
+        for cand in (degree + step, degree - step):
+            if cand % scale_len in allowed_classes:
+                return cand
+    return degree  # nothing allowed; leave the walk untouched
 
 
 def midi_to_hz(m: float) -> float:

@@ -27,6 +27,22 @@ _ROOT_MOVE_PREF = {
 }
 
 
+# Named, *looping* chord progressions -- the catchy, repeating loops pop songs are
+# built on. Each is a tuple of scale-degree roots (into the session scale, meant
+# for the 7-note "major" scale so I/IV/V/vi voice as real triads); one root per
+# chord slot, cycled across the song. The special "generative" key keeps the old
+# weighted Markov walk (endless, non-repeating). Selectable so the sound can be
+# A/B'd against today's meandering harmony.
+PROGRESSIONS = {
+    "generative": None,             # weighted Markov walk -> tonic each phrase
+    "axis": (0, 4, 5, 3),           # I  V  vi IV  -- #1 modern pop, anthemic
+    "doowop": (0, 5, 3, 4),         # I  vi IV V   -- '50s, sing-along, upbeat
+    "one_four_five": (0, 3, 4),     # I  IV V      -- classic, nursery-simple
+    "pop_punk": (5, 3, 0, 4),       # vi IV I  V   -- very pop, a touch emotional
+    "canon": (0, 4, 5, 2, 3, 0, 3, 4),  # I V vi iii IV I IV V -- playful "Pachelbel"
+}
+
+
 def _move_weight(table, current: int, target: int) -> float:
     """Weight of moving the chord root from degree `current` to `target`."""
     if target == current:
@@ -56,22 +72,33 @@ def _next_chord(rng, table, current: int, scale_len: int) -> int:
 
 
 def _build_chords(const: SessionConstitution, rng) -> list:
-    """Per-bar chord root (a scale degree). Changes on chord-slot boundaries and
-    resolves to the tonic on the last slot of each phrase (the cadence)."""
+    """Per-bar chord root (a scale degree).
+
+    With a named looping progression (const.progression != "generative") the roots
+    just cycle the progression tuple across chord slots -- the same 3-4 chords
+    repeat, which is what makes pop feel catchy. Otherwise it's the weighted Markov
+    walk that resolves to the tonic on the last slot of each phrase (the cadence)."""
     table = SCALES[const.scale]
     scale_len = len(table)
     chord_bars = max(1, const.chord_bars)
     phrase_bars = max(1, const.phrase_bars)
+    prog = PROGRESSIONS.get(getattr(const, "progression", "generative"))
+
     chords = []
     current = 0
+    slot_index = 0
     for bar in range(const.bars):
         if bar % chord_bars == 0:  # a new chord slot begins
-            pos_in_phrase = bar % phrase_bars
-            is_cadence_slot = pos_in_phrase + chord_bars >= phrase_bars
-            if is_cadence_slot:
-                current = 0  # cadence: resolve home to the tonic
-            else:
-                current = _next_chord(rng, table, current, scale_len)
+            if prog is not None:   # fixed loop: cycle the progression's roots
+                current = prog[slot_index % len(prog)] % scale_len
+                slot_index += 1
+            else:                  # generative: Markov walk, tonic at cadence
+                pos_in_phrase = bar % phrase_bars
+                is_cadence_slot = pos_in_phrase + chord_bars >= phrase_bars
+                if is_cadence_slot:
+                    current = 0  # cadence: resolve home to the tonic
+                else:
+                    current = _next_chord(rng, table, current, scale_len)
         chords.append(current)
     return chords
 
@@ -81,6 +108,10 @@ def _build_energy(const: SessionConstitution, rng) -> list:
     a slow random drift, so the music breathes with build-ups and releases."""
     phrase_bars = max(1, const.phrase_bars)
     section_bars = phrase_bars * 2
+    # Baseline energy: raising the floor keeps the music driven rather than letting
+    # it breathe down to a hush (the poppy preset lifts this). The remaining
+    # headroom above the floor still carries the arch + drift, so it keeps breathing.
+    floor = getattr(const, "energy_floor", 0.35)
     energy = []
     level = 0.5
     for bar in range(const.bars):
@@ -88,7 +119,7 @@ def _build_energy(const: SessionConstitution, rng) -> list:
         arch = 0.5 - 0.5 * math.cos(2.0 * math.pi * phase)  # 0..1, peaks mid-section
         level += (rng.rand_float() - 0.5) * 0.1             # slow long-term drift
         level = min(1.0, max(0.0, level))
-        e = 0.35 + 0.5 * (0.6 * arch + 0.4 * level)
+        e = floor + 0.5 * (0.6 * arch + 0.4 * level)
         energy.append(min(1.0, e))
     return energy
 

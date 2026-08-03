@@ -121,6 +121,10 @@ def _walk_voice(const: SessionConstitution, cfg: VoiceConfig, voice: str, arr):
                 step = motif[motif_pos % len(motif)] if use_motif else rng.choice(cfg.walk_steps)
                 motif_pos += 1
                 degree = _reflect(degree + step, lo, hi)
+                # keep the free walk on safe pentatonic pitches (skip 4th/leading
+                # tone); strong-beat chord snapping below can still land elsewhere
+                if cfg.pentatonic:
+                    degree = scales.snap_to_mask(degree, scales.PENTATONIC_MASK, scale_len)
 
                 # metric accent x energy x call/response gate the note probability
                 dens = cfg.density * accent
@@ -202,6 +206,7 @@ _KICK_VARIANTS = (
     (0.98, 0, 0, 0,     0, 0, 0.15, 0,    0.90, 0, 0, 0.30,   0, 0, 0.20, 0),
     (0.98, 0, 0, 0.30,  0, 0, 0, 0,       0.85, 0, 0.40, 0,   0, 0, 0.25, 0),
     (0.97, 0, 0.20, 0,  0, 0, 0, 0.35,    0.80, 0, 0, 0,      0.30, 0, 0, 0.20),
+    (0.98, 0, 0, 0,     0.92, 0, 0, 0,    0.92, 0, 0, 0,      0.92, 0, 0, 0.20),  # four-on-the-floor
 )
 _SNARE_VARIANTS = (
     (0, 0, 0, 0,     0.95, 0, 0, 0.08,    0, 0, 0, 0,      0.95, 0, 0, 0.12),
