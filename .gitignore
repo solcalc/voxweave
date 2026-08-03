@@ -13,9 +13,6 @@ output/
 output_flat/
 *.wav
 
-# Saved voice library (user data)
-voices/
-
 # Temporary / scratch work
 tmp/
 
