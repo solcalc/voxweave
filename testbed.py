@@ -17,7 +17,9 @@ import generator
 import synth
 import wav_io
 from arrangement import build_arrangement, flat_arrangement, PROGRESSIONS
-from config import SessionConstitution, default_voices, poppy_voices, POPPY_SESSION
+from config import (SessionConstitution, default_voices, poppy_voices, POPPY_SESSION,
+                    chant_solo_voices, chant_choir_voices, chant_bass_voices,
+                    chant_bass_choir_voices)
 from scales import SCALES, NOTE_CLASS
 
 
@@ -53,7 +55,7 @@ def _print_progression(const, arr):
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--voice", choices=["melody", "harmony", "drone", "beat", "all"],
+    p.add_argument("--voice", choices=["melody", "harmony", "drone", "beat", "chant", "all"],
                    default="all", help="which voice to render (default: all)")
     p.add_argument("--key", default="C", choices=sorted(NOTE_CLASS),
                    help="root key (default: C)")
@@ -79,6 +81,11 @@ def main():
     p.add_argument("--poppy", action="store_true",
                    help="apply the upbeat 'poppy' preset (major scale, I-V-vi-IV "
                         "loop, driving beat, pentatonic melodies); other flags still override")
+    p.add_argument("--chant", choices=["solo", "choir", "bass", "bass-choir"], default=None,
+                   help="apply a Gregorian-chant preset in the drone's slot: a warm low "
+                        "male 'ah' chanter ('solo'), a detuned unison section ('choir'), "
+                        "a deep chest-felt basso profondo ('bass'), or a section of those "
+                        "deep voices in unison ('bass-choir')")
     p.add_argument("--flat", action="store_true",
                    help="bypass the arrangement (old free-walk sound) for A/B")
     p.add_argument("--print-progression", action="store_true",
@@ -110,14 +117,24 @@ def main():
         _print_progression(const, arr)
         return
 
-    # Build voices from defaults (or the poppy preset), applying per-voice overrides.
-    voices = poppy_voices() if args.poppy else default_voices()
+    # Build voices from defaults (or a preset). A chant preset swaps the drone slot
+    # for a chanter voice, so it has its own voice set + render order.
+    if args.chant:
+        voices = {"solo": chant_solo_voices, "choir": chant_choir_voices,
+                  "bass": chant_bass_voices,
+                  "bass-choir": chant_bass_choir_voices}[args.chant]()
+        render_order = list(voices)
+    else:
+        voices = poppy_voices() if args.poppy else default_voices()
+        render_order = ["melody", "harmony", "drone", "beat"]
     overrides = {
         "melody": (args.density_melody, args.vowel_melody),
         "harmony": (args.density_harmony, args.vowel_harmony),
         "drone": (args.density_drone, args.vowel_drone),
     }
     for name, (dens, vow) in overrides.items():
+        if name not in voices:
+            continue
         if dens is not None:
             voices[name].density = dens
         if vow is not None:
@@ -131,7 +148,7 @@ def main():
 
     if args.voice == "all":
         buffers = []
-        for name in ("melody", "harmony", "drone", "beat"):
+        for name in render_order:
             buf = _render_voice(const, voices[name], arr)
             buffers.append(buf)
             path = os.path.join(args.out_dir, _filename(const, name))

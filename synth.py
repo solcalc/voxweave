@@ -481,7 +481,21 @@ def render_events(events, const: SessionConstitution, cfg: VoiceConfig) -> np.nd
         # pitch modulation -> instantaneous frequency -> glottal-pulse source
         semis, tremolo = _pitch_and_amp_mod(n, sr, cfg, rng)
         freq_inst = freq * np.exp2(semis / 12.0)
-        source = glottal_fm(freq_inst, sr, cfg.open_quotient)
+        # unison: sum a few slightly detuned copies of the glottal source so one
+        # voice reads as a small section singing in unison (they drift in and out
+        # of phase = a natural chorus). detune_voices=1 keeps the single-source
+        # path byte-identical for every existing voice. Ports to C as a short loop.
+        nv = max(1, int(cfg.detune_voices))
+        if nv == 1:
+            source = glottal_fm(freq_inst, sr, cfg.open_quotient)
+        else:
+            source = np.zeros(n, dtype=np.float64)
+            for i in range(nv):
+                # spread copies evenly across [-detune_cents, +detune_cents]
+                frac = i / (nv - 1) * 2.0 - 1.0
+                detune = np.exp2(cfg.detune_cents * frac / 1200.0)
+                source = source + glottal_fm(freq_inst * detune, sr, cfg.open_quotient)
+            source = source / nv
         # gentle brightness trim (the glottal source already rolls off correctly,
         # so this is a tone tweak, not the anti-buzz band-aid it was for the saw)
         if cfg.tilt_hz > 0.0:
@@ -493,6 +507,12 @@ def render_events(events, const: SessionConstitution, cfg: VoiceConfig) -> np.nd
         # articulate: moving formants (soft consonant onset + optional vowel glide)
         freq_tracks, bws, artic_amp = _articulation(n, sr, cfg, rng)
         shaped = formant_cascade(source, freq_tracks, bws, sr) * artic_amp
+        # sub-body: a clean low sine at the note's own (pitch-modulated) fundamental,
+        # added *under* the formant-shaped voice so it stays pure/deep -- the chest
+        # weight. Follows the same articulation envelope so it fades in with the note.
+        if cfg.sub > 0.0:
+            sub_phase = np.cumsum(freq_inst / sr)
+            shaped = shaped + cfg.sub * np.sin(2.0 * math.pi * sub_phase) * artic_amp
         # per-note amplitude shimmer + coupled tremolo, scaled by the note's
         # velocity so the arrangement's energy contour is audible as swells
         shimmer = 1.0 + cfg.shimmer * rng.standard_normal()

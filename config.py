@@ -55,6 +55,30 @@ VOWEL_FORMANTS = {
         (3400.0, 170.0),  # F4
         (4500.0, 240.0),  # F5
     ],
+    # Male "ah" (as in "father"), the open vowel Latin chant lives on ("Ky-ri-e",
+    # "Glo-ri-a"). Long male vocal tract, so F1/F2 sit low and close together, which
+    # reads as a warm, dark, chesty open vowel rather than a bright shout. A hint of
+    # narrow F3 in the singer's-formant band gives it just enough ring to carry.
+    "ah_m": [
+        (650.0, 80.0),    # F1: open -> the "ah" jaw-drop, but low (male, warm)
+        (1080.0, 90.0),   # F2: low & near F1 -> dark/rounded, not a bright "aa"
+        (2600.0, 120.0),  # F3: a touch of singer's-formant ring so it projects
+        (3300.0, 180.0),  # F4: air
+        (4500.0, 240.0),  # F5: air
+    ],
+    # Basso-profondo "ah": the same open vowel voiced by a *big* (long) vocal tract,
+    # so every formant sits much lower than "ah_m" -- that downshift is what makes a
+    # deep voice read as deep instead of just a low buzz under a bright mid color.
+    # The focused F3 "ring" is removed (widened right out): that ring is exactly the
+    # brightness you hear when you drop the pitch, so killing it leaves a dark,
+    # throaty, chest-resonant tone. All bandwidths are wide = throat, not whistle.
+    "ah_bass": [
+        (420.0, 90.0),    # F1: low & open -> deep, rounded
+        (820.0, 110.0),   # F2: low and close to F1 -> very dark/covered
+        (2400.0, 220.0),  # F3: wide, no focused ring -> throaty, not bright
+        (3000.0, 240.0),  # F4
+        (3800.0, 280.0),  # F5
+    ],
 }
 
 
@@ -79,7 +103,8 @@ CONSONANTS = {
 # Default diphthong partner a vowel drifts toward when a note glides (e.g. "ee"
 # eases toward "oh", giving the "ee-oh" movement a real singer has). Used only
 # when a voice enables glide_chance and leaves glide_vowel blank.
-DIPHTHONG_PARTNER = {"ee": "oh", "oh": "oo", "oo": "oh", "ee_m": "oh"}
+DIPHTHONG_PARTNER = {"ee": "oh", "oh": "oo", "oo": "oh", "ee_m": "oh",
+                     "ah_m": "oh", "ah_bass": "oo"}
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +283,20 @@ class VoiceConfig:
     # bright tone; high (~0.85) = a soft, breathy, mellow tone. This is the shape
     # of the vocal-fold pulse itself, the biggest lever on vocal *character*.
     open_quotient: float = 0.6
+    # Unison detune: sum this many slightly detuned copies of the glottal source, so
+    # one voice thickens into a small section singing the same line in unison (the
+    # copies beat against each other = a natural chorus/choir shimmer). 1 = a single
+    # voice (the original, untouched path). detune_cents is the total pitch spread
+    # across the copies -- a few cents reads as a tight section, ~15-25 as a looser,
+    # wider choir. Cheap: just N glottal oscillators summed (keep N small, 2-3).
+    detune_voices: int = 1
+    detune_cents: float = 12.0
+    # Sub-body: mix a clean low sine at the note's own fundamental *underneath* the
+    # voice (bypassing the formants, so it stays pure and deep rather than colored
+    # bright). This is the "feel it in your chest" weight -- it reinforces the felt
+    # low fundamental a small formant-shaped voice otherwise lacks. 0 = off; ~0.2-0.4
+    # is a solid chest without booming. One extra sine oscillator, so ESP32-cheap.
+    sub: float = 0.0
 
     # --- articulation: consonant onsets + vowel glides (makes it sound *sung*) ---
     # Probability a note begins with a soft consonant onset (m/n/l/d) that the
@@ -418,3 +457,113 @@ POPPY_SESSION = {
     "tempo": 128,
     "energy_floor": 0.55,
 }
+
+
+def _chant_voice(choir: bool) -> "VoiceConfig":
+    """A Gregorian-style chanter that sits in the drone's low foundation slot.
+
+    Deliberately built on the *melody* algorithm, not the drone one: the drone
+    role holds a single note for many bars, which would fire our syllable onset
+    only once every ~8 bars (a held "mmmaah" pad). Chanting is a syllable roughly
+    per beat, so we want a slow, sparse, low melodic *line* -- one note = one sung
+    syllable (m/n/l onset opening into a warm male "ah"). It's tightly chord-locked
+    so it stays modal/consonant, nearly vibrato-free (plainchant is flat), and
+    always sings (answer_parity=-1) so it fills the low bed the drone used to.
+
+    choir=True thickens the single chanter into a small section singing in unison
+    (a few detuned voices) with a touch more air and spread -- a monastery choir.
+    """
+    return VoiceConfig(
+        name="chant", role="melody", vowel="ah_m", octave=-1,
+        walk_steps=(-2, -1, 1, 2), start_degree=0,
+        # slow, low, deliberate: long notes sung legato, gentle onset, warm level
+        density=0.3, note_frac=0.95, attack=0.12, decay=2.2, amp=0.8,
+        # nearly flat plainchant pitch: a bare human waver, no swoop, lands squarely
+        vibrato_hz=4.5, vibrato_semitones=0.07, vibrato_delay=0.9, vibrato_ramp=1.6,
+        scoop_semitones=0.0, tremolo=0.05,
+        # warm, slightly-ringing male tone that sings syllables (m/n/l) legato with
+        # low air and only a faint vowel drift
+        open_quotient=0.55, breath=0.11 if choir else 0.07,
+        consonant_chance=0.8, consonants=("m", "n", "l"),
+        artic_time=0.14, glide_chance=0.12,
+        # solo = one clean voice; choir = a few detuned voices in unison, a little
+        # more per-voice life so the section spreads instead of sounding cloned
+        detune_voices=3 if choir else 1, detune_cents=16.0,
+        shimmer=0.09 if choir else 0.05, jitter_cents=16.0 if choir else 8.0,
+        # stays modal/consonant, calm rhythm, a repeating refrain, always sounds
+        chord_lock=0.85, subdivide=0.1, motif_len=4, motif_bars=2,
+        energy_response=0.3, answer_parity=-1,
+    )
+
+
+def chant_solo_voices() -> dict:
+    """A lone Gregorian chanter in place of the drone: a warm, low male "ah" singing
+    slow Latin-like syllables, nearly vibrato-free, filling the foundation. The
+    melody, harmony and beat are the usual dolls."""
+    voices = {name: default_voices()[name] for name in ("melody", "harmony", "beat")}
+    voices["chant"] = _chant_voice(choir=False)
+    return voices
+
+
+def chant_choir_voices() -> dict:
+    """Like chant_solo but the chanter is thickened into a small section singing in
+    unison (a few detuned voices), airier and wider -- a monastery choir under the
+    mix. Same melody/harmony/beat."""
+    voices = {name: default_voices()[name] for name in ("melody", "harmony", "beat")}
+    voices["chant"] = _chant_voice(choir=True)
+    return voices
+
+
+def _bass_chant_voice(choir: bool = False) -> "VoiceConfig":
+    """A basso-profondo chanter -- the deep, chest-felt version of the chanter.
+
+    Three things make it read as *deep* rather than a bright line dropped low:
+    the "ah_bass" vowel (all formants shifted down, the bright ring removed), a
+    hard top-end rolloff (low tilt_hz) so no brightness survives, and a strong
+    `sub` sine reinforcing the felt low fundamental. It sits an octave below the
+    other chanter, and moves in small steps with long sustained notes so the low
+    register stays smooth instead of choppy.
+
+    choir=True thickens it into a small section of deep voices singing in unison (a
+    few detuned copies, a touch more air/spread) -- a wall of low monastery voices.
+    The detune is kept tight because slow beating gets muddy this low.
+    """
+    return VoiceConfig(
+        name="chant-bass-choir" if choir else "chant-bass",
+        role="melody", vowel="ah_bass", octave=-2,
+        # small steps + sparse, fully-sustained notes = a smooth deep line, not a
+        # choppy low walk
+        walk_steps=(-1, 1), start_degree=0,
+        density=0.22, note_frac=1.0, attack=0.18, decay=3.0, amp=0.95,
+        # nearly flat, slow, no swoop -- a still, deep drone-chant
+        vibrato_hz=4.2, vibrato_semitones=0.05, vibrato_delay=1.0, vibrato_ramp=1.8,
+        scoop_semitones=0.0, tremolo=0.04,
+        # dark & chesty: low tilt kills brightness, moderate body, gentle syllables,
+        # and a strong sub for the weight you feel in your chest
+        open_quotient=0.55, tilt_hz=1500.0, breath=0.09 if choir else 0.05, sub=0.35,
+        consonant_chance=0.6, consonants=("m", "n", "l"),
+        artic_time=0.18, glide_chance=0.08,
+        # solo = one clean deep voice; choir = a few tightly-detuned voices in unison
+        detune_voices=3 if choir else 1, detune_cents=8.0,
+        shimmer=0.07 if choir else 0.04, jitter_cents=12.0 if choir else 7.0,
+        # rock-solid on the chord, always sounding, a repeating refrain
+        chord_lock=0.9, subdivide=0.0, motif_len=4, motif_bars=2,
+        energy_response=0.25, answer_parity=-1,
+    )
+
+
+def chant_bass_voices() -> dict:
+    """A deep, chest-felt basso-profondo chanter in the drone's slot -- darker and a
+    full octave lower than chant_solo, with real sub weight. melody/harmony/beat as
+    usual."""
+    voices = {name: default_voices()[name] for name in ("melody", "harmony", "beat")}
+    voices["chant"] = _bass_chant_voice(choir=False)
+    return voices
+
+
+def chant_bass_choir_voices() -> dict:
+    """The bass chanter thickened into a section of deep voices singing in unison --
+    a wall of low monastery voices. melody/harmony/beat as usual."""
+    voices = {name: default_voices()[name] for name in ("melody", "harmony", "beat")}
+    voices["chant"] = _bass_chant_voice(choir=True)
+    return voices

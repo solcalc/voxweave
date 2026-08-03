@@ -33,7 +33,9 @@ import synth
 import wav_io
 from arrangement import build_arrangement, flat_arrangement, PROGRESSIONS
 from config import (SessionConstitution, VoiceConfig, VOWEL_FORMANTS,
-                    default_voices, poppy_voices, POPPY_SESSION)
+                    default_voices, poppy_voices, POPPY_SESSION,
+                    chant_solo_voices, chant_choir_voices, chant_bass_voices,
+                    chant_bass_choir_voices)
 from generator import GENERATOR_ROLES
 from scales import NOTE_CLASS, SCALES
 
@@ -953,6 +955,30 @@ def on_apply_moody() -> None:
     _apply_preset(default_voices(), session, "applied Moody preset")
 
 
+def on_apply_chant_solo() -> None:
+    """A lone Gregorian chanter (warm low male 'ah', slow Latin-like syllables) in
+    the drone's slot; melody/harmony/beat as usual. Leaves the session alone."""
+    _apply_preset(chant_solo_voices(), {}, "applied Chant (solo) preset")
+
+
+def on_apply_chant_choir() -> None:
+    """Like Chant (solo) but the chanter is thickened into a detuned unison section
+    -- a monastery choir under the mix. Leaves the session alone."""
+    _apply_preset(chant_choir_voices(), {}, "applied Chant (choir) preset")
+
+
+def on_apply_chant_bass() -> None:
+    """A deep, chest-felt basso-profondo chanter -- darker and a full octave lower
+    than Chant (solo), with real sub weight. Leaves the session alone."""
+    _apply_preset(chant_bass_voices(), {}, "applied Chant (bass) preset")
+
+
+def on_apply_chant_bass_choir() -> None:
+    """The bass chanter thickened into a section of deep voices in unison -- a wall
+    of low monastery voices. Leaves the session alone."""
+    _apply_preset(chant_bass_choir_voices(), {}, "applied Chant (bass choir) preset")
+
+
 # --------------------------------------------------------------------------- #
 # Live mode helpers.
 # --------------------------------------------------------------------------- #
@@ -1366,6 +1392,21 @@ def _build_session_controls() -> None:
             dpg.add_button(label="Moody", callback=on_apply_moody)
             _tip(dpg.last_item(), "Back to the ambient/moody sound: the wandering "
                                   "'generative' progression and the default voices.")
+            dpg.add_button(label="Chant (solo)", callback=on_apply_chant_solo)
+            _tip(dpg.last_item(), "A lone Gregorian chanter in place of the drone: a "
+                                  "warm, low male 'ah' singing slow Latin-like "
+                                  "syllables, nearly flat, filling the foundation.")
+            dpg.add_button(label="Chant (choir)", callback=on_apply_chant_choir)
+            _tip(dpg.last_item(), "Like Chant (solo) but thickened into a detuned "
+                                  "unison section -- a monastery choir under the mix.")
+            dpg.add_button(label="Chant (bass)", callback=on_apply_chant_bass)
+            _tip(dpg.last_item(), "A deep, chest-felt basso profondo: darker and a "
+                                  "full octave lower than Chant (solo), with real sub "
+                                  "weight you can feel.")
+            dpg.add_button(label="Chant (bass choir)", callback=on_apply_chant_bass_choir)
+            _tip(dpg.last_item(), "The bass chanter thickened into a section of deep "
+                                  "voices singing in unison -- a wall of low "
+                                  "monastery voices.")
         for name in SESSION_INT_FIELDS:
             if name == "seed":
                 with dpg.group(horizontal=True):
