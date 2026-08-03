@@ -351,6 +351,20 @@ def _pitch_and_amp_mod(n: int, sr: int, cfg: VoiceConfig, rng):
 # machine. Same cheap primitives as the sung voices (sine, noise, biquads,
 # exp env), so it ports to the ESP32 the same way.
 # ---------------------------------------------------------------------------
+def _plosive_front(n: int, sr: int, cfg: VoiceConfig, rng) -> np.ndarray:
+    """A sharp tongue/lip "p/t/k" transient for the front of a fricative hit.
+
+    A human beatboxer spits each "ts"/"psh" out with a hard consonant burst; a
+    drum machine's smooth noise decay doesn't have it. This is that burst: a very
+    short (~2 ms) broadband noise spike, scaled by cfg.plosive. One noise buffer
+    and one exp decay -- ESP32-cheap. Returns zeros when plosive is off.
+    """
+    if cfg.plosive <= 0.0:
+        return np.zeros(n, dtype=np.float64)
+    t = np.arange(n, dtype=np.float64) / sr
+    return cfg.plosive * rng.standard_normal(n) * np.exp(-t / 0.002)
+
+
 def _perc_kick(n: int, sr: int, cfg: VoiceConfig, rng, ev) -> np.ndarray:
     """A "b": short pitched thump dropping in pitch, plus a lip-release click."""
     t = np.arange(n, dtype=np.float64) / sr
@@ -370,21 +384,21 @@ def _perc_snare(n: int, sr: int, cfg: VoiceConfig, rng, ev) -> np.ndarray:
     tone = np.sin(2.0 * math.pi * cfg.snare_tone_hz * t)
     src = cfg.snare_noise * body + (1.0 - cfg.snare_noise) * tone
     env = adsr_envelope(n, sr, 0.002, cfg.snare_decay)
-    return src * env
+    return src * env + _plosive_front(n, sr, cfg, rng)
 
 
 def _perc_hat(n: int, sr: int, cfg: VoiceConfig, rng, ev) -> np.ndarray:
     """A "ts": a very short airy fricative burst."""
     body = formant_filter(rng.standard_normal(n), PERC_FORMANTS["hat"], sr)
     env = adsr_envelope(n, sr, 0.001, cfg.hat_decay)
-    return body * env
+    return body * env + _plosive_front(n, sr, cfg, rng)
 
 
 def _perc_openhat(n: int, sr: int, cfg: VoiceConfig, rng, ev) -> np.ndarray:
     """A "tss": like the hat but left open, so it rings longer."""
     body = formant_filter(rng.standard_normal(n), PERC_FORMANTS["openhat"], sr)
     env = adsr_envelope(n, sr, 0.001, cfg.openhat_decay)
-    return body * env
+    return body * env + _plosive_front(n, sr, cfg, rng)
 
 
 def _perc_clap(n: int, sr: int, cfg: VoiceConfig, rng, ev) -> np.ndarray:
@@ -405,11 +419,46 @@ def _perc_rim(n: int, sr: int, cfg: VoiceConfig, rng, ev) -> np.ndarray:
     """A "tk" rim/side-stick: a short, bright click."""
     body = formant_filter(rng.standard_normal(n), PERC_FORMANTS["rim"], sr)
     env = adsr_envelope(n, sr, 0.0005, cfg.rim_decay)
-    return body * env
+    return body * env + _plosive_front(n, sr, cfg, rng)
+
+
+def _voiced_tom(n: int, sr: int, cfg: VoiceConfig, rng, ev) -> np.ndarray:
+    """A *sung* tom -- "da-da-da" / "oooo" -- for the beatboxer's roll.
+
+    Instead of a bare drum sine, build a harmonic-rich buzz at the tom pitch (a
+    cheap glottal-ish stack, ~1/k harmonics) and run it through the chosen vowel's
+    formant cascade, sweeping from a "d" mouth-shape into the vowel over the first
+    ~30 ms. That opening consonant + vowel color is what makes it read as a mouth
+    saying "da" rather than a tuned drum. Reuses the sung-voice cascade, so it's
+    the same ESP32-cheap primitives (harmonic sum + resonator series).
+    """
+    t = np.arange(n, dtype=np.float64) / sr
+    base = cfg.tom_hz * 2.0 ** ((ev.midi - PERC_MIDI["tom"]) / 12.0)
+    # a gentle pitch settle, like a voice landing on the note (less than the drum's)
+    f = 0.9 * base + 0.1 * base * np.exp(-t / 0.06)
+    phase = 2.0 * math.pi * np.cumsum(f) / sr
+    # harmonic stack the formants can sculpt (cap harmonics below Nyquist)
+    kmax = max(1, min(12, int((sr * 0.45) / max(base, 1e-6))))
+    src = np.zeros(n, dtype=np.float64)
+    for k in range(1, kmax + 1):
+        src += np.sin(k * phase) / k
+    # "d" onset opening into the vowel over ~30 ms (the mouth of "da")
+    vfreqs, bws = _formant_freqs(VOWEL_FORMANTS.get(cfg.tom_vowel, VOWEL_FORMANTS["oo"]))
+    dfreqs = np.array(CONSONANTS["d"][0], dtype=np.float64)
+    r = np.clip(t / 0.03, 0.0, 1.0)
+    tracks = [dfreqs[i] + (vfreqs[i] - dfreqs[i]) * r for i in range(len(vfreqs))]
+    voiced = formant_cascade(src, tracks, bws, sr)
+    env = adsr_envelope(n, sr, 0.004, cfg.tom_decay)
+    return (voiced + _plosive_front(n, sr, cfg, rng)) * env * cfg.tom_level
 
 
 def _perc_tom(n: int, sr: int, cfg: VoiceConfig, rng, ev) -> np.ndarray:
-    """A "dm" tom: a pitched body that drops a little; fills detune it per hit."""
+    """A "dm" tom: a pitched body that drops a little; fills detune it per hit.
+
+    With cfg.tom_vowel set, the tom is instead *voiced* into a "da"/"oooo" (see
+    _voiced_tom) so the roll sounds like a beatboxer humming the fill."""
+    if cfg.tom_vowel:
+        return _voiced_tom(n, sr, cfg, rng, ev)
     t = np.arange(n, dtype=np.float64) / sr
     # pitch encoded as a semitone offset from PERC_MIDI["tom"] (descending fills)
     base = cfg.tom_hz * 2.0 ** ((ev.midi - PERC_MIDI["tom"]) / 12.0)

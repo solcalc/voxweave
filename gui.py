@@ -15,6 +15,7 @@ the piece ends.
 """
 
 import ast
+import colorsys
 import dataclasses
 import glob
 import json
@@ -75,6 +76,35 @@ def _vids() -> list:
 
 def _color_for(vid: str) -> tuple:
     return state["voice_colors"].get(vid, (200, 200, 200))
+
+
+# Single-letter badge for the section a voice fills: Melody/Harmony/Drone/Beat.
+_ROLE_BADGE = {"melody": "M", "harmony": "H", "drone": "D", "beat": "B"}
+
+
+def _role_badge(role: str) -> str:
+    return _ROLE_BADGE.get(role, (role[:1].upper() or "?"))
+
+
+def _pick_voice_color() -> tuple:
+    """A color not currently used by any voice.
+
+    Prefers unused palette entries; once the palette is exhausted, walks the
+    hue circle by the golden angle so overflow voices stay visually distinct
+    from each other (and from the palette) rather than wrapping into repeats.
+    """
+    used = set(state["voice_colors"].values())
+    for c in VOICE_PALETTE:
+        if c not in used:
+            return c
+    n = len(VOICE_PALETTE)
+    while True:
+        h = (n * 0.61803398875) % 1.0
+        r, g, b = colorsys.hsv_to_rgb(h, 0.55, 1.0)
+        c = (int(r * 255), int(g * 255), int(b * 255))
+        n += 1
+        if c not in used:
+            return c
 
 # How long after the last param tweak before a live re-render fires (seconds).
 LIVE_DEBOUNCE_SEC = 0.6
@@ -205,6 +235,13 @@ VOICE_HELP = {
                  "Toms share a frequency range with the drone/harmony pads and get "
                  "buried easily -- turn this up to make the roll cut through. 1 = the "
                  "old level.",
+    "plosive": "How hard the tongue/lip consonant snaps at the front of each hat, "
+               "snare and rim -- the spat-out 'pt' in 'ptss' and 't' in 'tsk' a "
+               "human beatboxer makes. 0 = a smooth, drum-machine noise burst; "
+               "~0.6-0.9 = crisp, percussive consonants. A number from 0 to 1.",
+    "tom_vowel": "Sing the tom roll as a mouth 'da'/'oooo' instead of a plain drum "
+                 "tone. Leave blank for the old tuned-drum tom, or set a vowel "
+                 "(oo, oh, ee...) so the fill sounds like a beatboxer humming it.",
 }
 
 # --------------------------------------------------------------------------- #
@@ -225,10 +262,10 @@ VOICE_FIELD_GROUPS = [
     ("Articulation", ["consonant_chance", "artic_time", "glide_chance"]),
     ("Percussion", ["beat_steps", "swing", "variation", "ghost_chance",
                     "humanize_ms", "humanize_vel", "fill_chance", "click",
-                    "kick_hz", "kick_hz_end", "kick_pitch_tau", "kick_decay",
+                    "plosive", "kick_hz", "kick_hz_end", "kick_pitch_tau", "kick_decay",
                     "snare_tone_hz", "snare_noise", "snare_decay", "hat_decay",
                     "openhat_decay", "clap_decay", "rim_decay", "tom_hz",
-                    "tom_decay", "tom_level"]),
+                    "tom_decay", "tom_level", "tom_vowel"]),
 ]
 
 # Which groups each role shows. `percussion` is not a widget -- it is derived
@@ -354,8 +391,7 @@ def _register_voice(cfg: VoiceConfig, vid: str | None = None, *,
     state["voice_order"].append(vid)
     state["voice_enabled"][vid] = enabled
     state["voice_vol"][vid] = vol
-    state["voice_colors"][vid] = color or VOICE_PALETTE[
-        (len(state["voice_order"]) - 1) % len(VOICE_PALETTE)]
+    state["voice_colors"][vid] = color or _pick_voice_color()
     return vid
 
 
@@ -872,6 +908,8 @@ def load_settings() -> None:
         for entry in voices:
             cfg = _voice_from_dict(entry.get("config", {}))
             color = tuple(entry["color"]) if entry.get("color") else None
+            if color in state["voice_colors"].values():
+                color = None             # legacy dup: reassign a unique color
             _register_voice(cfg, enabled=bool(entry.get("enabled", True)),
                             vol=float(entry.get("vol", 1.0)), color=color)
         _rebuild_voice_panels()
@@ -1560,6 +1598,9 @@ def _build_voice_panel(vid: str) -> None:
                              default_value=state["voice_enabled"].get(vid, True),
                              callback=_on_enabled, user_data=vid)
             _tip(_enabled_tag(vid), VOICE_ENABLED_HELP)
+            dpg.add_text(_role_badge(cfg.role), tag=_voice_tag(vid, "badge"))
+            _tip(dpg.last_item(),
+                 "Section this voice fills: M=melody, H=harmony, D=drone, B=beat.")
             dpg.add_slider_float(tag=_vol_tag(vid),
                                  default_value=state["voice_vol"].get(vid, 1.0),
                                  min_value=0.0, max_value=1.0, width=80, format="%.2f",
@@ -1647,6 +1688,9 @@ def _on_role_changed(sender, app_data, user_data) -> None:
     cfg = state["voices"][vid]
     cfg.role = app_data
     cfg.percussion = (app_data == "beat")
+    badge_tag = _voice_tag(vid, "badge")
+    if dpg.does_item_exist(badge_tag):
+        dpg.set_value(badge_tag, _role_badge(cfg.role))
     fields_tag = f"edit_fields_{vid}"
     if dpg.does_item_exist(fields_tag):
         dpg.delete_item(fields_tag, children_only=True)

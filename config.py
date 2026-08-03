@@ -5,7 +5,9 @@ generator or synth hardcodes musical constants -- they read from here. The shape
 (flat tuples, small dicts) mirror what would become C structs / lookup tables.
 """
 
-from dataclasses import dataclass, field
+import json
+import os
+from dataclasses import dataclass, field, fields as _dc_fields
 
 # ---------------------------------------------------------------------------
 # Vowel formant table.
@@ -338,6 +340,13 @@ class VoiceConfig:
     snare_tone_hz: float = 190.0     # tonal body under the snare noise
     snare_noise: float = 0.85        # noise vs tone balance (1 = all noise)
     snare_decay: float = 0.11        # snare amplitude decay (s)
+    # Plosive attack: a sharp tongue/lip "p/t/k" transient snapped onto the FRONT
+    # of the fricative hits (hat/openhat/snare/rim) and the voiced tom. This is the
+    # hard mouth-consonant a human beatboxer punches out -- the "pt" in "ptss" and
+    # the "t"/"k" in "tsk" -- that a drum machine's smooth noise burst lacks. 0 =
+    # the old smooth attack; ~0.6-0.9 = crisp, spat-out consonants. A short (~2 ms)
+    # broadband click, so it's ESP32-cheap (one noise burst + exp decay).
+    plosive: float = 0.0
     # hat ("ts") / open hat ("tss") / clap ("pf") / rim ("tk") / tom ("dm").
     hat_decay: float = 0.045         # closed-hat amplitude decay (s)
     openhat_decay: float = 0.22      # open-hat amplitude decay (s)
@@ -345,6 +354,13 @@ class VoiceConfig:
     rim_decay: float = 0.03          # rim/side-stick decay (s)
     tom_hz: float = 150.0            # tom body pitch (fills detune this per hit)
     tom_decay: float = 0.20          # tom amplitude decay (s)
+    # Voiced tom: when set to a vowel name (a key of VOWEL_FORMANTS, e.g. "oo"/"oh"),
+    # the tom roll is *sung* -- a harmonic-rich buzz at the tom pitch run through
+    # that vowel's formant cascade with a "d" mouth-onset, so the fill reads as a
+    # beatboxer going "da-da-da" / "oooo" instead of a bare drum sine. "" = the old
+    # plain pitched-sine tom. Reuses the sung voices' formant cascade, so it stays
+    # ESP32-cheap (a small harmonic stack + the existing resonator series).
+    tom_vowel: str = ""
     # loudness of the tom drumroll (the descending fill). toms are a pitched sine
     # sitting in the same low-mid band as the drone/harmony pads, so they mask
     # easily; push this up to make the roll cut through. 1.0 = the old level.
@@ -567,3 +583,46 @@ def chant_bass_choir_voices() -> dict:
     voices = {name: default_voices()[name] for name in ("melody", "harmony", "beat")}
     voices["chant"] = _bass_chant_voice(choir=True)
     return voices
+
+
+# ---------------------------------------------------------------------------
+# On-disk voice library (voices/*.json). The GUI reads/writes these; this loader
+# lets the CLI testbed audition a saved voice too. Kept here (not in the GUI) so
+# it works without the GUI's dependencies. This is host-side tooling only -- the
+# firmware ships baked-in VoiceConfigs, not JSON.
+# ---------------------------------------------------------------------------
+VOICES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices")
+
+
+def voice_from_dict(d: dict) -> "VoiceConfig":
+    """Rebuild a VoiceConfig from a plain (JSON) dict, coercing each field to its
+    declared type. Missing fields fall back to the dataclass defaults, so partial
+    or older JSON still loads."""
+    cfg = VoiceConfig(
+        name=str(d.get("name", "voice")),
+        vowel=str(d.get("vowel", "oo")),
+        octave=int(d.get("octave", 0)),
+        density=float(d.get("density", 0.4)),
+    )
+    for f in _dc_fields(VoiceConfig):
+        if f.name in ("name", "vowel", "octave", "density") or f.name not in d:
+            continue
+        cur, val = getattr(cfg, f.name), d[f.name]
+        if isinstance(cur, tuple):
+            setattr(cfg, f.name, tuple(val))
+        elif isinstance(cur, bool):
+            setattr(cfg, f.name, bool(val))
+        elif isinstance(cur, int):
+            setattr(cfg, f.name, int(val))
+        elif isinstance(cur, float):
+            setattr(cfg, f.name, float(val))
+        else:
+            setattr(cfg, f.name, val)
+    return cfg
+
+
+def load_library_voice(name: str) -> "VoiceConfig":
+    """Load voices/<name>.json (name is the filename stem) into a VoiceConfig."""
+    path = os.path.join(VOICES_DIR, f"{name}.json")
+    with open(path, "r") as fh:
+        return voice_from_dict(json.load(fh))

@@ -19,7 +19,7 @@ import wav_io
 from arrangement import build_arrangement, flat_arrangement, PROGRESSIONS
 from config import (SessionConstitution, default_voices, poppy_voices, POPPY_SESSION,
                     chant_solo_voices, chant_choir_voices, chant_bass_voices,
-                    chant_bass_choir_voices)
+                    chant_bass_choir_voices, load_library_voice)
 from scales import SCALES, NOTE_CLASS
 
 
@@ -86,6 +86,9 @@ def main():
                         "male 'ah' chanter ('solo'), a detuned unison section ('choir'), "
                         "a deep chest-felt basso profondo ('bass'), or a section of those "
                         "deep voices in unison ('bass-choir')")
+    p.add_argument("--beat-voice", default=None, metavar="NAME",
+                   help="swap the beat slot for a saved library voice (voices/NAME.json), "
+                        "e.g. --beat-voice beatbox-benny for the human-beatboxer preset")
     p.add_argument("--flat", action="store_true",
                    help="bypass the arrangement (old free-walk sound) for A/B")
     p.add_argument("--print-progression", action="store_true",
@@ -139,6 +142,13 @@ def main():
             voices[name].density = dens
         if vow is not None:
             voices[name].vowel = vow
+
+    # Swap the beat slot for a saved library voice (e.g. the beatboxer preset).
+    if args.beat_voice and "beat" in voices:
+        cfg = load_library_voice(args.beat_voice)
+        cfg.role = "beat"          # ensure it renders on the beat path regardless
+        cfg.percussion = True
+        voices["beat"] = cfg
 
     if args.flat:
         for cfg in voices.values():
