@@ -258,9 +258,12 @@ def _articulation(n: int, sr: int, cfg: VoiceConfig, rng):
 
     t = np.arange(n, dtype=np.float64) / sr
     dur = max(float(t[-1]), 1e-6)
-    at = min(cfg.artic_time, dur)
-    r1 = np.clip(t / max(at, 1e-6), 0.0, 1.0)              # onset -> vowel_a
-    r2 = np.clip((t - at) / max(dur - at, 1e-6), 0.0, 1.0)  # vowel_a -> vowel_b
+    # hold the onset mouth-shape shut for onset_hold, THEN open over artic_time --
+    # the held nasal murmur is what makes an "m" read as a stop and not a "w" glide.
+    hold = min(cfg.onset_hold, dur)
+    at = min(cfg.artic_time, max(dur - hold, 1e-6))
+    r1 = np.clip((t - hold) / max(at, 1e-6), 0.0, 1.0)          # onset -> vowel_a
+    r2 = np.clip((t - hold - at) / max(dur - hold - at, 1e-6), 0.0, 1.0)  # vowel_a -> vowel_b
 
     freq_tracks = []
     for i in range(len(a_freqs)):

@@ -219,6 +219,15 @@ class VoiceConfig:
     role: str = "melody"
     # allowed random-walk steps in scale degrees
     walk_steps: tuple = (-2, -1, 1, 2)
+    # How far (in octaves) the walk may roam below / above its home register before
+    # it reflects back. 1.0 each = the classic two-octave ambit (one octave down,
+    # one up) centered on the base. Shrink one side to pin the voice to a register:
+    # e.g. walk_down=0 keeps a voice from ever descending below its home octave --
+    # used by the cat, whose small-animal character lives entirely in the high
+    # register (drop it an octave and the fixed formants read as a person, not a
+    # cat), so it must not walk down into the lower octave.
+    walk_down: float = 1.0
+    walk_up: float = 1.0
     # where the walk begins, in scale degrees relative to the base register
     # (0 = base root). Just biases the starting pitch; the walk wanders from there.
     start_degree: int = 0
@@ -310,6 +319,13 @@ class VoiceConfig:
     # Seconds for the mouth to open from the consonant/onset into the vowel (also
     # the vowel-attack transition time when there's no consonant).
     artic_time: float = 0.06
+    # Seconds the consonant onset mouth-shape is HELD closed before it starts
+    # opening into the vowel. 0 = the onset immediately slides into the vowel (a
+    # smooth approximant -- an "m" glides open so fast it reads as a "w"). Give it
+    # a brief hold and the lips actually sit shut on the nasal murmur first, so the
+    # onset reads as a true stop ("m"/"n"/"d") before releasing. Only affects notes
+    # that get a consonant onset; the held span stays at the onset's quiet gain.
+    onset_hold: float = 0.0
     # Probability the vowel drifts toward a second vowel across the note (a
     # diphthong, e.g. "ee"->"oh"). Adds slow formant motion within a held note.
     glide_chance: float = 0.25

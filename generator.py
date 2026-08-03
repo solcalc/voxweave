@@ -86,7 +86,11 @@ def _walk_voice(const: SessionConstitution, cfg: VoiceConfig, voice: str, arr):
     """
     rng = voice_prng(const.seed, voice)
     scale_len = len(scales.SCALES[const.scale])
-    lo, hi = -scale_len, scale_len              # exactly two octaves, centered
+    # walk ambit: one octave down / up by default, but a voice can pin its register
+    # by shrinking either side (e.g. the cat's walk_down=0 keeps it out of the low
+    # octave where its fixed formants stop reading as a small animal).
+    lo = -int(round(scale_len * cfg.walk_down))
+    hi = int(round(scale_len * cfg.walk_up))
     base = scales.root_midi(const.key, 4 + cfg.octave)
     degree = _reflect(cfg.start_degree, lo, hi)
     beats_per_bar = const.beats_per_bar
