@@ -241,6 +241,12 @@ class VoiceConfig:
     # note length as a fraction of a beat's grid slot (before decay tail)
     note_frac: float = 0.9
     amp: float = 0.9
+    # Where this voice sits in the auto-leveled mix, in decibels. The mixer first
+    # matches every voice to the same loudness (by RMS), then applies this offset:
+    # 0 = matched with the others, +3 = a touch louder, -3 = a touch quieter. Use
+    # this (not `amp`) to balance a voice in the mix -- `amp` is cancelled out by
+    # the loudness match, but shows through on solo renders.
+    mix_level_db: float = 0.0
 
     # --- arrangement response (how this voice reads the shared structure) ---
     # Probability a note on a strong beat snaps to the current chord's tones.

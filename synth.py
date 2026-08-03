@@ -575,12 +575,42 @@ def render_events(events, const: SessionConstitution, cfg: VoiceConfig) -> np.nd
     return buf
 
 
-def mix(buffers) -> np.ndarray:
-    """Sum equal-length-or-not buffers and normalize to avoid clipping."""
+def _active_rms(b, thresh: float = 1e-4) -> float:
+    """RMS over the samples that are actually sounding (louder than `thresh`),
+    ignoring the silence between notes/hits. That gap-blind measure is what tracks
+    perceived loudness: a sparse punchy beat and a sustained pad can share a peak
+    but read very differently, and averaging in their silences would hide that."""
+    a = np.abs(b)
+    m = a > thresh
+    if not np.any(m):
+        return 0.0
+    return float(np.sqrt(np.mean(b[m] ** 2)))
+
+
+def mix(buffers, gains_db=None, target_rms: float = 0.12) -> np.ndarray:
+    """Sum voices at *matched loudness*, then peak-limit to avoid clipping.
+
+    Each track is scaled so its active RMS (see _active_rms) hits a common target,
+    so every voice sits at the same perceived level regardless of its peak/crest
+    character -- a punchy beat no longer swamps a sustained pad just because it has
+    sharper transients. This replaces per-voice `amp` guesswork for balancing.
+
+    `gains_db` optionally offsets individual voices in dB for taste (parallel to
+    `buffers`, +3 = that voice a touch louder than matched); None = all matched.
+    The final target level is arbitrary because we peak-limit at the end -- only the
+    ratios between voices matter, and those come from the RMS match + gains_db.
+
+    ESP32 note: the RMS pass is offline (needs the whole track), but the *result*
+    is just one constant gain per voice -- bake those on the device; no runtime RMS.
+    """
     length = max((b.shape[0] for b in buffers), default=0)
     out = np.zeros(length, dtype=np.float64)
-    for b in buffers:
-        out[:b.shape[0]] += b
+    for i, b in enumerate(buffers):
+        r = _active_rms(b)
+        g = target_rms / r if r > 1e-6 else 1.0   # silent track -> leave as-is
+        if gains_db is not None and i < len(gains_db) and gains_db[i] is not None:
+            g *= 10.0 ** (gains_db[i] / 20.0)
+        out[:b.shape[0]] += g * b
     peak = np.max(np.abs(out)) if out.size else 0.0
     if peak > 1.0:
         out /= peak

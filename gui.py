@@ -509,6 +509,18 @@ def _vol_tag(vid: str) -> str:
     return f"vol_{vid}"
 
 
+def _vol_db(vid: str) -> float:
+    """This voice's level for synth.mix, in dB. The mixer matches every voice to the
+    same loudness first, so the volume slider (linear 0..1) rides on top of that as
+    an offset: 1.0 = matched (0 dB), lower attenuates, 0 = muted (-inf -> gain 0).
+    The voice's own mix_level_db baseline is folded in so config + slider agree."""
+    v = state["voice_vol"].get(vid, 1.0)
+    slider_db = 20.0 * math.log10(v) if v > 0.0 else float("-inf")
+    cfg = state["voices"].get(vid)
+    base_db = getattr(cfg, "mix_level_db", 0.0) if cfg else 0.0
+    return base_db + slider_db
+
+
 def _status(msg: str) -> None:
     dpg.set_value("status_text", msg)
 
@@ -567,7 +579,7 @@ def _generate_worker(const, flat, enabled) -> None:
         state["arr"] = arr
         steps = len(enabled) + 1
         state["gen_progress"] = 1.0 / steps
-        events, voice_buffers, buffers = {}, {}, []
+        events, voice_buffers, buffers, gains_db = {}, {}, [], []
         for i, (vid, cfg) in enumerate(enabled):
             if state["gen_cancel"]:
                 state["gen_status"] = "cancelled"
@@ -578,9 +590,10 @@ def _generate_worker(const, flat, enabled) -> None:
             events[vid] = evs
             buf = synth.render_events(evs, const, cfg)
             voice_buffers[vid] = buf   # store unscaled; per-voice gain applied at mix
-            buffers.append(buf * state["voice_vol"].get(vid, 1.0))
+            buffers.append(buf)
+            gains_db.append(_vol_db(vid))
             state["gen_progress"] = (i + 2) / steps
-        mixed = synth.mix(buffers) if buffers else None
+        mixed = synth.mix(buffers, gains_db=gains_db) if buffers else None
         state["gen_result"] = (const, events, voice_buffers, mixed)
     except Exception as exc:
         state["gen_status"] = f"error: {exc}"
@@ -748,9 +761,9 @@ def _remix_current() -> None:
     vb = state["voice_buffers"]
     if not vb:
         return
-    buffers = [vb[vid] * state["voice_vol"].get(vid, 1.0)
-               for vid in _vids() if vid in vb]
-    mixed = synth.mix(buffers) if buffers else None
+    order = [vid for vid in _vids() if vid in vb]
+    buffers = [vb[vid] for vid in order]
+    mixed = synth.mix(buffers, gains_db=[_vol_db(vid) for vid in order]) if buffers else None
     with _buf_lock:
         old = state["mixed"]
         if old is not None and mixed is not None and len(old) > 0:
@@ -772,9 +785,10 @@ def _on_voice_vol(sender, app_data, user_data) -> None:
     # Re-mixing drops the previously merged decay tail; let it re-merge next frame.
     nvb = state["next_voice_buffers"]
     if nvb and state["next_buf"] is not None:
-        buffers = [nvb[vid] * state["voice_vol"].get(vid, 1.0)
-                   for vid in _vids() if vid in nvb]
-        state["next_buf"] = synth.mix(buffers) if buffers else None
+        order = [vid for vid in _vids() if vid in nvb]
+        buffers = [nvb[vid] for vid in order]
+        state["next_buf"] = synth.mix(
+            buffers, gains_db=[_vol_db(vid) for vid in order]) if buffers else None
         state["next_tail_merged"] = False
 
 
@@ -1069,9 +1083,9 @@ def _revoice_worker(names: set) -> None:
             if evs:
                 voice_buffers[vid] = synth.render_events(evs, const, cfg)
 
-        buffers = [voice_buffers[vid] * state["voice_vol"].get(vid, 1.0)
-                   for vid in _vids() if vid in voice_buffers]
-        mixed = synth.mix(buffers) if buffers else None
+        order = [vid for vid in _vids() if vid in voice_buffers]
+        buffers = [voice_buffers[vid] for vid in order]
+        mixed = synth.mix(buffers, gains_db=[_vol_db(vid) for vid in order]) if buffers else None
         state["gen_result"] = (const, events, voice_buffers, mixed)
     except Exception as exc:
         state["gen_status"] = f"error: {exc}"
@@ -1083,14 +1097,15 @@ def _endless_gen_worker(const, flat, enabled) -> None:
     """Generate the next endless segment into state["next_buf"] without interrupting playback."""
     try:
         arr = flat_arrangement(const) if flat else build_arrangement(const)
-        events, voice_buffers, buffers = {}, {}, []
+        events, voice_buffers, buffers, gains_db = {}, {}, [], []
         for vid, cfg in enabled:
             evs = generator.generate_voice(const, cfg, arr)
             events[vid] = evs
             buf = synth.render_events(evs, const, cfg)
             voice_buffers[vid] = buf   # store unscaled; per-voice gain applied at mix
-            buffers.append(buf * state["voice_vol"].get(vid, 1.0))
-        mixed = synth.mix(buffers) if buffers else None
+            buffers.append(buf)
+            gains_db.append(_vol_db(vid))
+        mixed = synth.mix(buffers, gains_db=gains_db) if buffers else None
         # Publish metadata first, then next_buf last: the audio thread swaps on
         # next_buf, so everything it needs must already be in place when it sees it.
         state["next_events"] = events
@@ -1606,8 +1621,9 @@ def _build_voice_panel(vid: str) -> None:
                                  min_value=0.0, max_value=1.0, width=80, format="%.2f",
                                  callback=_on_voice_vol, user_data=vid)
             _tip(_vol_tag(vid),
-                 "Loudness of this voice in the mix. Takes effect instantly "
-                 "without re-rendering. 0 = silent, 1 = full.")
+                 "Loudness of this voice in the mix. Voices are auto-matched to the "
+                 "same loudness first, so 1 = matched with the others, lower pulls "
+                 "this voice down, 0 = silent. Takes effect instantly (no re-render).")
             dpg.add_input_text(tag=_voice_tag(vid, "name"), default_value=cfg.name,
                                width=100, callback=_on_rename, user_data=vid)
             _tip(_voice_tag(vid, "name"),

@@ -164,7 +164,8 @@ def main():
             path = os.path.join(args.out_dir, _filename(const, name))
             wav_io.write_wav(path, buf, const.sample_rate)
             print(f"wrote {path}  ({len(buf) / const.sample_rate:.1f}s)")
-        mixed = synth.mix(buffers)
+        gains_db = [voices[name].mix_level_db for name in render_order]
+        mixed = synth.mix(buffers, gains_db=gains_db)
         mix_path = os.path.join(args.out_dir, _filename(const, "all"))
         wav_io.write_wav(mix_path, mixed, const.sample_rate)
         print(f"wrote {mix_path}  ({len(mixed) / const.sample_rate:.1f}s)")
