@@ -3,7 +3,7 @@
   "vowel": "ee",
   "octave": -1,
   "density": 0.3,
-  "role": "melody",
+  "role": "drone",
   "walk_steps": [
     -2,
     -1,
@@ -74,11 +74,13 @@
   "snare_tone_hz": 190.0,
   "snare_noise": 0.85,
   "snare_decay": 0.11,
+  "plosive": 0.0,
   "hat_decay": 0.045,
   "openhat_decay": 0.22,
   "clap_decay": 0.09,
   "rim_decay": 0.03,
   "tom_hz": 150.0,
   "tom_decay": 0.2,
+  "tom_vowel": "",
   "tom_level": 2.4
 }
